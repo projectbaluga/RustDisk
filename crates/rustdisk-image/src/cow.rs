@@ -130,7 +130,7 @@ impl CowDisk {
         // from the validated transactions returned by the recovery open.
         let mut modified_blocks = HashSet::new();
         for transaction in overlay.recovered_transactions() {
-            for write in transaction.writes {
+            for write in &transaction.writes {
                 if write.byte_offset % logical_block_size_bytes as u64 != 0
                     || write.payload.len() != block_size
                 {
