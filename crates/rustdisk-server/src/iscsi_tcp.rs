@@ -524,6 +524,32 @@ mod tests {
     }
 
     #[test]
+    fn command_sequence_validation_rejects_out_of_order_and_future_ack() {
+        let mut request = IscsiPdu::new(0x01);
+        request.header_mut()[24..28].copy_from_slice(&7_u32.to_be_bytes());
+        let mut expected = 8_u32;
+        assert!(matches!(
+            super::consume_command_sequence(&request, &mut expected, 1),
+            Err(super::IscsiTcpError::InvalidCommandSequence {
+                expected: 8,
+                actual: 7,
+            })
+        ));
+        assert_eq!(expected, 8);
+
+        request.header_mut()[24..28].copy_from_slice(&8_u32.to_be_bytes());
+        request.header_mut()[28..32].copy_from_slice(&2_u32.to_be_bytes());
+        assert!(matches!(
+            super::consume_command_sequence(&request, &mut expected, 1),
+            Err(super::IscsiTcpError::InvalidStatSequence {
+                maximum: 1,
+                actual: 2,
+            })
+        ));
+        assert_eq!(expected, 8);
+    }
+
+    #[test]
     fn loopback_server_completes_login_and_scsi_inquiry() {
         let files = Files::new();
         let listener = LoopbackIscsiListener::bind(0).expect("bind loopback listener");
