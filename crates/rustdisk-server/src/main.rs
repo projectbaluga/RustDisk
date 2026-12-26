@@ -222,17 +222,15 @@ fn validate_server_config(config: &ServerConfig) -> Result<(), String> {
         .map_err(|error| format!("invalid client registry: {error}"))?;
 
     for client in &config.clients {
-        let image = ReadOnlyRawImage::open(
-            &client.base_image_path,
-            client.logical_block_size_bytes,
-        )
-        .map_err(|error| {
-            format!(
-                "invalid base image for {} at {}: {error}",
-                client.initiator_name,
-                client.base_image_path.display()
-            )
-        })?;
+        let image =
+            ReadOnlyRawImage::open(&client.base_image_path, client.logical_block_size_bytes)
+                .map_err(|error| {
+                    format!(
+                        "invalid base image for {} at {}: {error}",
+                        client.initiator_name,
+                        client.base_image_path.display()
+                    )
+                })?;
         let geometry = image.geometry();
 
         if client.overlay_mode == OverlayMode::Disposable
@@ -503,10 +501,8 @@ mod tests {
         use super::{create_image, validate_server_config};
         use std::fs;
 
-        let root = std::env::temp_dir().join(format!(
-            "rustdisk-validate-config-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("rustdisk-validate-config-{}", std::process::id()));
         fs::create_dir(&root).expect("create validation directory");
         create_image(&root.join("base.img"), 4096).expect("create base image");
 
@@ -521,10 +517,8 @@ mod tests {
         use super::{create_image, validate_server_config};
         use std::fs;
 
-        let root = std::env::temp_dir().join(format!(
-            "rustdisk-validate-size-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("rustdisk-validate-size-{}", std::process::id()));
         fs::create_dir(&root).expect("create validation directory");
         create_image(&root.join("base.img"), 4096).expect("create base image");
         create_image(&root.join("client.overlay"), 512).expect("create undersized overlay");
