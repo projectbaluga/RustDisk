@@ -525,7 +525,7 @@ pub fn replay_committed_transactions(
     image_path: impl AsRef<Path>,
     transactions: &[CommittedTransaction],
 ) -> Result<(), TransactionError> {
-    let mut image = std::fs::OpenOptions::new()
+    let image = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(image_path)
