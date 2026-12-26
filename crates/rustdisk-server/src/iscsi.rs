@@ -207,7 +207,9 @@ impl IscsiStreamDecoder {
 
         while offset < bytes.len() {
             self.decode_available(&mut decoded)?;
-            let available = self.maximum_buffered_bytes.saturating_sub(self.buffer.len());
+            let available = self
+                .maximum_buffered_bytes
+                .saturating_sub(self.buffer.len());
             if available == 0 {
                 return Err(PduError::ReceiveBufferExceeded);
             }
@@ -325,7 +327,12 @@ mod tests {
         let encoded = pdu.encode().expect("encode PDU");
         let mut decoder = super::IscsiStreamDecoder::new(1024).expect("create decoder");
 
-        assert!(decoder.push(&encoded[..13]).expect("first fragment").is_empty());
+        assert!(
+            decoder
+                .push(&encoded[..13])
+                .expect("first fragment")
+                .is_empty()
+        );
         assert_eq!(decoder.buffered_len(), 13);
         let decoded = decoder.push(&encoded[13..]).expect("remaining fragment");
         assert_eq!(decoded.len(), 1);
