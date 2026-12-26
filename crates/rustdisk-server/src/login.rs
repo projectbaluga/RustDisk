@@ -728,7 +728,7 @@ mod tests {
     }
 
     fn chap_start(session: &mut LoginSession) -> IscsiPdu {
-        let text = "InitiatorName=iqn.1991-05.com.example:client0\\0TargetName=iqn.2026-01.local.rustdisk:target0\\0SessionType=Normal\\0AuthMethod=CHAP\\0";
+        let text = "InitiatorName=iqn.1991-05.com.example:client0\0TargetName=iqn.2026-01.local.rustdisk:target0\0SessionType=Normal\0AuthMethod=CHAP\0";
         session
             .handle_login_request(&request(0, 1, true, text))
             .expect("CHAP method selection")
@@ -736,7 +736,7 @@ mod tests {
 
     fn chap_target_challenge(session: &mut LoginSession) -> (u8, [u8; 16]) {
         let response = session
-            .handle_login_request(&request(0, 0, false, "CHAP_A=5\\0"))
+            .handle_login_request(&request(0, 0, false, "CHAP_A=5\0"))
             .expect("CHAP algorithm negotiation");
         let parameters = response_parameters(&response);
         assert_eq!(parameters.get("CHAP_A").map(String::as_str), Some("5"));
@@ -947,7 +947,7 @@ mod tests {
         let mutual_identifier = 73_u8;
         let mutual_challenge = [0xC3; 16];
         let final_text = format!(
-            "CHAP_N=iqn.1991-05.com.example:client0\\0CHAP_R={}\\0CHAP_I={}\\0CHAP_C={}\\0",
+            "CHAP_N=iqn.1991-05.com.example:client0\0CHAP_R={}\0CHAP_I={}\0CHAP_C={}\0",
             encode_binary_value(&initiator_response),
             mutual_identifier,
             encode_binary_value(&mutual_challenge),
@@ -986,7 +986,7 @@ mod tests {
         let (identifier, challenge) = chap_target_challenge(&mut session);
         let response = chap_md5_response(identifier, &initiator_secret, &challenge);
         let text = format!(
-            "CHAP_N=iqn.1991-05.com.example:client0\\0CHAP_R={}\\0",
+            "CHAP_N=iqn.1991-05.com.example:client0\0CHAP_R={}\0",
             encode_binary_value(&response)
         );
         let login_response = session
@@ -1005,7 +1005,7 @@ mod tests {
             ChapSecret::from_bytes(b"wrong-secret-123").expect("16-byte incorrect secret");
         let wrong_response = chap_md5_response(identifier, &wrong_secret, &challenge);
         let text = format!(
-            "CHAP_N=iqn.1991-05.com.example:client0\\0CHAP_R={}\\0",
+            "CHAP_N=iqn.1991-05.com.example:client0\0CHAP_R={}\0",
             encode_binary_value(&wrong_response)
         );
         assert_eq!(
@@ -1019,7 +1019,7 @@ mod tests {
         let (identifier, challenge) = chap_target_challenge(&mut alias_session);
         let response = chap_md5_response(identifier, &secret, &challenge);
         let alias_text = format!(
-            "CHAP_N=iqn.other:unauthorized-alias\\0CHAP_R={}\\0",
+            "CHAP_N=iqn.other:unauthorized-alias\0CHAP_R={}\0",
             encode_binary_value(&response)
         );
         assert_eq!(
@@ -1035,7 +1035,7 @@ mod tests {
         let (identifier, challenge) = chap_target_challenge(&mut session);
         let response = chap_md5_response(identifier, &secret, &challenge);
         let text = format!(
-            "CHAP_N=iqn.1991-05.com.example:client0\\0CHAP_R={}\\0",
+            "CHAP_N=iqn.1991-05.com.example:client0\0CHAP_R={}\0",
             encode_binary_value(&response)
         );
         assert_eq!(
@@ -1050,7 +1050,7 @@ mod tests {
         let (mut session, _, _) = chap_session(false);
         chap_start(&mut session);
         assert_eq!(
-            session.handle_login_request(&request(0, 0, false, "CHAP_A=7\\0")),
+            session.handle_login_request(&request(0, 0, false, "CHAP_A=7\0")),
             Err(LoginError::UnsupportedAuthentication)
         );
     }
@@ -1058,7 +1058,7 @@ mod tests {
     #[test]
     fn chap_config_requires_distinct_role_secrets() {
         let mut credentials = ChapCredentialStore::new();
-        let shared = ChapSecret::from_bytes(b"shared-secret-123").expect("16-byte secret");
+        let shared = ChapSecret::from_bytes(b"shared--secret!!").expect("16-byte secret");
         credentials
             .insert("iqn.1991-05.com.example:client0", shared.clone())
             .expect("insert initiator secret");
