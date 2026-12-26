@@ -612,11 +612,7 @@ fn write_at(file: &std::fs::File, buffer: &[u8], offset: u64) -> std::io::Result
     file.seek_write(buffer, offset)
 }
 
-fn write_all_at(
-    file: &std::fs::File,
-    mut buffer: &[u8],
-    mut offset: u64,
-) -> std::io::Result<()> {
+fn write_all_at(file: &std::fs::File, mut buffer: &[u8], mut offset: u64) -> std::io::Result<()> {
     while !buffer.is_empty() {
         let written = write_at(file, buffer, offset)?;
         if written == 0 {
@@ -847,8 +843,7 @@ mod tests {
         std::fs::write(&image_path, vec![0_u8; 4096]).expect("create image");
 
         {
-            let (journal, _) =
-                FileTransactionJournal::open(&journal_path).expect("open journal");
+            let (journal, _) = FileTransactionJournal::open(&journal_path).expect("open journal");
             journal
                 .append_transaction(
                     501,
@@ -860,11 +855,8 @@ mod tests {
                 .expect("commit image write");
         }
 
-        let journal = FileTransactionJournal::open_with_image_recovery(
-            &journal_path,
-            &image_path,
-        )
-        .expect("open and replay image");
+        let journal = FileTransactionJournal::open_with_image_recovery(&journal_path, &image_path)
+            .expect("open and replay image");
         assert_eq!(
             &std::fs::read(&image_path).expect("read recovered image")[1024..1033],
             b"recovered"
@@ -899,7 +891,10 @@ mod tests {
             replay_committed_transactions(&path, &transactions),
             Err(super::TransactionError::ImageRangeOutOfBounds { .. })
         ));
-        assert_eq!(std::fs::read(&path).expect("read unchanged image"), original);
+        assert_eq!(
+            std::fs::read(&path).expect("read unchanged image"),
+            original
+        );
         std::fs::remove_file(path).expect("remove image");
     }
 
