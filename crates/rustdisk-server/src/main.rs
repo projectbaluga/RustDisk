@@ -427,12 +427,21 @@ fn run(command: Command) -> Result<(), String> {
             WindowsChapCredentialVault::new()
                 .store_initiator_secret(&target_name, &initiator_name, &secret)
                 .map_err(|error| format!("could not store initiator credential: {error}"))?;
-            println!("Stored the initiator CHAP credential in this Windows user's Credential Manager.");
+            println!(
+                "Stored the initiator CHAP credential in this Windows user's Credential Manager."
+            );
             println!("Target: {target_name}");
             println!("Initiator: {initiator_name}");
-            println!("One-time CHAP secret (128-bit, shown once): {}", secret.expose_once());
-            println!("Enter this value in the initiator's CHAP secret field using a secure local session.");
-            println!("Run the RustDisk service under the same Windows account that owns this credential.");
+            println!(
+                "One-time CHAP secret (128-bit, shown once): {}",
+                secret.expose_once()
+            );
+            println!(
+                "Enter this value in the initiator's CHAP secret field using a secure local session."
+            );
+            println!(
+                "Run the RustDisk service under the same Windows account that owns this credential."
+            );
             Ok(())
         }
         Command::ChapProvisionTarget { target_name } => {
@@ -441,11 +450,18 @@ fn run(command: Command) -> Result<(), String> {
             WindowsChapCredentialVault::new()
                 .store_target_secret(&target_name, &secret)
                 .map_err(|error| format!("could not store target credential: {error}"))?;
-            println!("Stored the mutual-CHAP target credential in this Windows user's Credential Manager.");
+            println!(
+                "Stored the mutual-CHAP target credential in this Windows user's Credential Manager."
+            );
             println!("Target: {target_name}");
-            println!("One-time target secret (128-bit, shown once): {}", secret.expose_once());
+            println!(
+                "One-time target secret (128-bit, shown once): {}",
+                secret.expose_once()
+            );
             println!("Provision this value as the initiator's target-authentication secret.");
-            println!("Run the RustDisk service under the same Windows account that owns this credential.");
+            println!(
+                "Run the RustDisk service under the same Windows account that owns this credential."
+            );
             Ok(())
         }
         Command::ServeLoopbackConfig { path } => {
@@ -720,19 +736,23 @@ mod tests {
     #[test]
     fn rejects_chap_provisioning_with_missing_or_extra_arguments() {
         assert!(parse_args(args(&["rustdisk-server", "chap-provision-initiator"])).is_err());
-        assert!(parse_args(args(&[
-            "rustdisk-server",
-            "chap-provision-initiator",
-            "iqn.rustdisk:target0"
-        ]))
-        .is_err());
-        assert!(parse_args(args(&[
-            "rustdisk-server",
-            "chap-provision-target",
-            "iqn.rustdisk:target0",
-            "extra"
-        ]))
-        .is_err());
+        assert!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "chap-provision-initiator",
+                "iqn.rustdisk:target0"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "chap-provision-target",
+                "iqn.rustdisk:target0",
+                "extra"
+            ]))
+            .is_err()
+        );
     }
 
     #[test]
