@@ -88,12 +88,8 @@ pub fn serve_connection(
                     if !login.is_full_feature() {
                         return Err(IscsiTcpError::NotLoggedIn);
                     }
-                    let responses = handle_scsi_command(
-                        &mut target,
-                        &pdu,
-                        &mut stat_sn,
-                        &mut expected_cmd_sn,
-                    )?;
+                    let responses =
+                        handle_scsi_command(&mut target, &pdu, &mut stat_sn, &mut expected_cmd_sn)?;
                     for response in responses {
                         stream.write_all(&response.encode()?)?;
                     }
@@ -341,16 +337,14 @@ fn consume_command_sequence(
             actual: exp_stat_sn,
         });
     }
-    let next_cmd_sn = cmd_sn.checked_add(1).ok_or(IscsiTcpError::SequenceOverflow)?;
+    let next_cmd_sn = cmd_sn
+        .checked_add(1)
+        .ok_or(IscsiTcpError::SequenceOverflow)?;
     *expected_cmd_sn = next_cmd_sn;
     Ok(next_cmd_sn)
 }
 
-fn make_empty_text_response(
-    request: &IscsiPdu,
-    stat_sn: u32,
-    next_cmd_sn: u32,
-) -> IscsiPdu {
+fn make_empty_text_response(request: &IscsiPdu, stat_sn: u32, next_cmd_sn: u32) -> IscsiPdu {
     let mut response = IscsiPdu::new(0x24); // Text Response.
     response.header_mut()[1] = 0x80;
     response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
@@ -360,11 +354,7 @@ fn make_empty_text_response(
     response
 }
 
-fn make_logout_response(
-    request: &IscsiPdu,
-    stat_sn: u32,
-    next_cmd_sn: u32,
-) -> IscsiPdu {
+fn make_logout_response(request: &IscsiPdu, stat_sn: u32, next_cmd_sn: u32) -> IscsiPdu {
     let mut response = IscsiPdu::new(0x26); // Logout Response.
     response.header_mut()[1] = 0x80;
     response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
