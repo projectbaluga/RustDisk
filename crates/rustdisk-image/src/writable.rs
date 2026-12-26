@@ -100,6 +100,20 @@ impl JournaledRawImage {
                 capacity_bytes: self.capacity_bytes,
             });
         }
+        // Serialize reads with writes so callers never observe an image while
+        // a committed transaction is being applied to its backing file.
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| TransactionError::Poisoned)?;
+        if *self
+            .poisoned
+            .lock()
+            .map_err(|_| TransactionError::Poisoned)?
+        {
+            return Err(TransactionError::Poisoned);
+        }
+
         let file = std::fs::File::open(&self.image_path).map_err(image_io_error)?;
         crate::read_exact_at(&file, destination, byte_offset).map_err(image_io_error)
     }
@@ -268,6 +282,17 @@ mod tests {
         assert_eq!(fs::read(&files.image).expect("read image"), original);
         drop(image);
         assert!(fs::read(&files.journal).expect("read journal").is_empty());
+    }
+
+    #[test]
+    fn read_returns_the_latest_completed_write() {
+        let files = TempFiles::create();
+        let image = JournaledRawImage::open(&files.image, &files.journal).expect("open image");
+        image.write_bytes(64, b"latest").expect("write bytes");
+
+        let mut actual = [0; 6];
+        image.read_bytes(64, &mut actual).expect("read bytes");
+        assert_eq!(&actual, b"latest");
     }
 
     #[test]
