@@ -305,8 +305,7 @@ fn make_nop_in(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
 }
 
 fn next_command_window(request: &IscsiPdu) -> u32 {
-    u32::from_be_bytes(request.header()[24..28].try_into().unwrap_or([0; 4]))
-        .saturating_add(1)
+    u32::from_be_bytes(request.header()[24..28].try_into().unwrap_or([0; 4])).saturating_add(1)
 }
 
 fn make_empty_text_response(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
