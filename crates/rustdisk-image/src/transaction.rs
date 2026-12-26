@@ -396,9 +396,20 @@ impl FileTransactionJournal {
         journal_path: impl AsRef<Path>,
         image_path: impl AsRef<Path>,
     ) -> Result<Self, TransactionError> {
+        Self::open_with_image_recovery_and_transactions(journal_path, image_path)
+            .map(|(journal, _)| journal)
+    }
+
+    /// Opens and recovers an image, also returning the committed transactions
+    /// that were replayed. The journal remains exclusively locked by the
+    /// returned handle.
+    pub fn open_with_image_recovery_and_transactions(
+        journal_path: impl AsRef<Path>,
+        image_path: impl AsRef<Path>,
+    ) -> Result<(Self, Vec<CommittedTransaction>), TransactionError> {
         let (journal, committed) = Self::open(journal_path)?;
         replay_committed_transactions(image_path, &committed)?;
-        Ok(journal)
+        Ok((journal, committed))
     }
 
     /// Appends a complete transaction using separate data and commit barriers.
