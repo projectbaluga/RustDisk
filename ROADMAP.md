@@ -1,6 +1,6 @@
 # RustDisk Master Roadmap
 
-Version 1.4 | Engineering baseline | 2026-12-26
+Version 1.5 | Engineering baseline | 2026-12-26
 
 ## Product north star
 
@@ -12,18 +12,21 @@ End-to-end success means a supported physical client obtains PXE configuration, 
 
 ## Current baseline
 
-- Product and engineering requirements are documented.
-- RustDisk's initial hardware planning and lab profiles are captured in docs/HARDWARE-SIZING.md.
-- Checked block geometry and LBA-to-byte range conversion are implemented in the shared core crate with unit tests.
-- A read-only raw-image reader uses explicit-offset reads and is covered by unit/integration tests.
-- A versioned write-ahead journal format now has an encoder/scanner and a file-backed append prototype with CRC-32C validation, serialized in-process writes, sync_data barriers, sequence recovery, and incomplete-tail repair.
-- Detailed iSCSI/SCSI, Windows host I/O, physical boot PoC, dependency/license, and compatibility drafts are in docs/.
-- The workspace has no external Rust runtime dependencies; the server binary is still a scaffold.
-- GitHub Actions checks pass for Windows, Ubuntu, and documentation validation.
-- The file-backed journal prototype does not yet implement cross-process locking, image replay, transaction commit/checkpoint/retirement, or platform power-loss qualification. Writable backing-image I/O, iSCSI target, COW, dashboard, and Windows boot code remain unimplemented.
+- Product requirements, SRS, architecture, security baseline, test strategy, compatibility matrix, hardware sizing, and physical Windows boot experiment criteria are documented.
+- The shared core crate implements checked block geometry, logical block validation, and LBA-to-byte range conversion.
+- The image crate implements bounded positional raw-image reads, journal-backed writes, CRC-32C-protected records, committed transaction validation/replay, cross-process exclusive journal locking, and crash-tail recovery.
+- The COW layer provides immutable shared-base reads, per-client writable overlays, persistent/disposable modes, independent client data, one-transaction multi-block writes, and poison-on-uncertain-write behavior until reopen/recovery.
+- The server CLI provides help/version, raw-image inspection/creation, strict multi-client config loading, read-only storage/config preflight, and loopback-only single/multi-client serving.
+- The client registry maps exact InitiatorName identities to isolated targets and prevents duplicate mutable paths and simultaneous sessions for one client.
+- The SCSI subset implements TEST UNIT READY, INQUIRY, REQUEST SENSE, READ CAPACITY(10/16), READ/WRITE(10/16), and SYNCHRONIZE CACHE, with a 16 MiB per-command transfer cap.
+- The iSCSI prototype has bounded BHS/AHS/data framing, fragmented/coalesced TCP decoding, restricted login negotiation, segmented Data-In, ImmediateData negotiation, and bounded solicited R2T/Data-Out writes. The write path validates ITT/TTT, R2TSN, per-R2T DataSN, ExpStatSN, contiguous buffer offsets, negotiated burst lengths, reserved fields, and unsupported AHS.
+- The unauthenticated iSCSI service remains IPv4 loopback-only. CHAP, digests, task management, full session recovery, multiple outstanding commands, and LAN-safe authorization are not implemented.
+- The configured loopback service provisions per-initiator targets after login and is bounded to 32 concurrent sessions. Config preflight validates base images, overlay capacities, journal paths, and disposable-overlay state.
+- CI has passed on Windows and Ubuntu for formatting, workspace tests, and Clippy; documentation link/whitespace checks also pass for the verified commits.
+- DHCP/ProxyDHCP, TFTP/iPXE orchestration, management API/dashboard, Windows service installation, journal checkpoint/retirement, exhaustive fault injection, performance qualification, and physical Windows remote-boot proof remain outstanding.
 - No project-wide license has been selected.
 
-See docs/PHASE-0-READINESS.md for the current readiness gate and docs/HARDWARE-SIZING.md for provisional RustDisk lab profiles. These profiles are planning estimates, not certified requirements or capacity guarantees.
+See docs/PHASE-0-READINESS.md for open readiness decisions and docs/HARDWARE-SIZING.md for provisional RustDisk lab profiles. These profiles are planning estimates, not certified requirements or capacity guarantees.
 
 ## Non-negotiable principles
 
@@ -64,7 +67,7 @@ Exit: every P0 requirement has a verification method; critical unknowns have exp
 
 Create Rust workspace and module boundaries; formatting/lint/test/CI; config validation; structured logs; diagnostics; error taxonomy; Windows service install/start/stop; privilege/ACL/firewall design; graceful shutdown. Start as a modular monolith, not microservices.
 
-**Current status:** The shared core validates disk capacity, logical block size, LBA range bounds, and LBA-to-byte conversion. The image crate provides a read-only raw-image reader with checked offsets and positional reads. The server executable remains a placeholder. The journal now has a file-backed append prototype: mutex-serialized in-process writes, sync_data before successful return, sequence recovery, and incomplete-tail repair. It is not yet a complete image durability mechanism: cross-process exclusion, transaction commit/checkpoint, replay idempotence, and platform fault qualification remain open. Do not expose writable-image operations yet.
+**Current status:** The shared core, raw-image reader, journal-backed image writer, committed transaction replay, cross-process locking, COW overlay, CLI, strict multi-client configuration, config preflight, initial SCSI processor, and loopback-only iSCSI TCP service are implemented and covered by Windows/Ubuntu CI. The server is not a production Windows service yet. Journal checkpoint/retirement, comprehensive fault injection, Windows service lifecycle/ACLs, structured observability, and platform power-loss qualification remain open. The iSCSI target is still unauthenticated and loopback-only.
 
 Exit: clean build/tests; service installs, starts, reports health, shuts down safely, and rejects invalid config.
 
@@ -80,6 +83,8 @@ Highest-risk gate. Evaluate target implementations for protocol coverage, Window
 
 Deliverable: protocol test report, physical Windows boot proof, hardware/driver notes, MVP go/no-go decision.
 
+**Current status:** A restricted loopback iSCSI target now handles login, the initial SCSI subset, segmented reads, and immediate plus solicited R2T/Data-Out writes. This is protocol-development progress only: no CHAP, digests, task management, full session recovery, LAN exposure, or physical Windows boot continuation has been validated.
+
 Exit: a physical Windows client completes the entire remote-disk boot and repeatable read/write/reboot tests.
 
 ## Phase 4 — Virtual block and image foundation
@@ -92,11 +97,15 @@ Exit: reference read/write tests pass; bounds, alignment, flush, shutdown, and b
 
 Build per-client overlay and read resolution; transactional writes, journal, checksums, explicit flush semantics; persistent/disposable policies; reset, retention, quota, backup/export; full volume, short writes, flush failure, corruption, interrupted shutdown tests. Batching only if durability remains unchanged.
 
+**Current status:** The raw-image journal and per-client COW implementation support persistent/disposable overlays, multi-block journal transactions, exclusive ownership, recovery replay, and uncertainty poisoning. Exhaustive fault injection and Windows host power-loss qualification are still required.
+
 Exit: multiple clients share one immutable base with isolated writes; policies behave exactly; no acknowledged durable write lost in tested failure model.
 
 ## Phase 6 — Client registry and operations
 
 Register clients by stable ID and approved MACs; assign image/target/boot profile/overlay policy; track boot stages, sessions and metrics; safe disconnect/reset/restart; audit destructive actions.
+
+**Current status:** A strict local configuration file and read-only `validate-config` preflight are implemented, and the client registry routes exact initiator identities to isolated targets. There is no operator-facing API or dashboard yet.
 
 Exit: operators provision and manage clients without editing internal files.
 
@@ -156,8 +165,10 @@ Use fixed server/client hardware, firmware, OS image, NICs, switch, network, wor
 
 ## Immediate order
 
-1. Use the RustDisk hardware planning profiles as the initial lab baseline and document any deviation in each test report.
-2. Audit candidate iSCSI implementations against the detailed protocol matrix and Windows build.
-3. Confirm the project license and third-party distribution model.
-4. Run the physical Windows boot PoC using the initial test profile and record a GO/CONDITIONAL GO/NO-GO report.
-5. Add cross-process ownership/locking, then define commit/checkpoint and idempotent image replay; fault-test every transaction boundary before exposing writable-image operations.
+1. Close the iSCSI authentication and authorization gate: design protected CHAP credential storage, implement initiator/target ACL enforcement, and keep unauthenticated service loopback-only until the full gate passes.
+2. Implement and test negotiated header/data digest handling (CRC-32C), then add bounded task/session lifecycle, timeout, abort, and reconnect behavior.
+3. Build DHCP/ProxyDHCP, TFTP, and per-client iPXE configuration on an isolated lab interface; do not start DHCP on all interfaces by default.
+4. Run the physical Windows boot PoC against exact firmware, Windows build, and NIC combinations; record a GO/CONDITIONAL GO/NO-GO report. An iPXE SAN login alone is insufficient.
+5. Add journal checkpoint/retirement, exhaustive transaction fault injection, and Windows host flush/power-loss qualification before making production durability claims.
+6. Build the Windows service lifecycle, local management API, and operator dashboard after service and network security boundaries are defined.
+7. Confirm the project license and third-party distribution model before packaging or redistribution.
