@@ -2,8 +2,8 @@
 //!
 //! This transport intentionally binds only to 127.0.0.1 because login currently
 //! supports AuthMethod=None and no CHAP. It supports login, NOP-Out, Logout,
-//! and SCSI Command PDUs with immediate write data. R2T/Data-Out and digests are
-//! not supported.
+//! SCSI Command PDUs, bounded R2T/Data-Out write transfers, and segmented reads.
+//! Header/Data digests, task management, and full recovery remain unsupported.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::iscsi::{IscsiPdu, IscsiStreamDecoder, PduError};
 use crate::login::{LoginError, LoginPolicy, LoginSession};
-use crate::scsi::{ScsiResponse, ScsiSense, ScsiStatus, ScsiTarget, MAX_SCSI_TRANSFER_BYTES};
+use crate::scsi::{MAX_SCSI_TRANSFER_BYTES, ScsiResponse, ScsiSense, ScsiStatus, ScsiTarget};
 
 const READ_BUFFER_BYTES: usize = 16 * 1024;
 const MAX_FIRST_BURST_LENGTH: usize = 64 * 1024;
@@ -199,7 +199,8 @@ where
             &mut decoder,
             &mut pending_pdus,
             &mut read_buffer,
-        )? else {
+        )?
+        else {
             return Ok(());
         };
         let opcode = pdu.header()[0] & 0x3F;
@@ -789,13 +790,17 @@ mod tests {
 
     impl Files {
         fn new() -> Self {
+            Self::with_capacity(4096)
+        }
+
+        fn with_capacity(capacity: usize) -> Self {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let stem = format!("rustdisk-iscsi-tcp-{}-{id}", std::process::id());
             let root = std::env::temp_dir();
             let base = root.join(format!("{stem}.base"));
             let overlay = root.join(format!("{stem}.overlay"));
             let journal = root.join(format!("{stem}.journal"));
-            fs::write(&base, vec![0x22; 4096]).expect("create base image");
+            fs::write(&base, vec![0x22; capacity]).expect("create base image");
             Self {
                 base,
                 overlay,
@@ -1000,6 +1005,145 @@ mod tests {
             *observed.lock().expect("lock observed identity"),
             Some(initiator.to_owned())
         );
+    }
+
+    #[test]
+    fn loopback_server_completes_two_r2t_data_out_bursts() {
+        let files = Files::with_capacity(1024 * 1024);
+        let listener = LoopbackIscsiListener::bind(0).expect("bind loopback listener");
+        let address = listener.local_addr().expect("listener address");
+        let target = files.target();
+        let policy = LoginPolicy {
+            target_name: "iqn.2026-01.local.rustdisk:target0".to_owned(),
+            max_recv_data_segment_length: 256 * 1024,
+            allow_unauthenticated_loopback: true,
+        };
+
+        let server = thread::spawn(move || listener.serve_next(target, policy));
+        let mut client = TcpStream::connect(address).expect("connect to loopback target");
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("read timeout");
+
+        let security = login_request(
+            0,
+            1,
+            "InitiatorName=iqn.1991-05.com.example:r2t-client\0TargetName=iqn.2026-01.local.rustdisk:target0\0SessionType=Normal\0AuthMethod=None\0HeaderDigest=None\0DataDigest=None\0",
+        );
+        client
+            .write_all(&security.encode().expect("encode security login"))
+            .expect("send security login");
+        assert_eq!(read_pdu(&mut client).header()[0], 0x23);
+
+        let operational = login_request(
+            1,
+            3,
+            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0MaxRecvDataSegmentLength=262144\0",
+        );
+        client
+            .write_all(&operational.encode().expect("encode operational login"))
+            .expect("send operational login");
+        assert_eq!(read_pdu(&mut client).header()[0], 0x23);
+
+        let transfer_bytes = 512 * 1024;
+        let mut write_command = IscsiPdu::new(0x01);
+        write_command.header_mut()[1] = 0xA0; // Final + write.
+        write_command.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
+        write_command.header_mut()[20..24].copy_from_slice(&(transfer_bytes as u32).to_be_bytes());
+        write_command.header_mut()[24..28].copy_from_slice(&11_u32.to_be_bytes());
+        let mut write_cdb = [0_u8; 16];
+        write_cdb[0] = 0x2A;
+        write_cdb[7..9].copy_from_slice(&1024_u16.to_be_bytes());
+        write_command.header_mut()[32..48].copy_from_slice(&write_cdb);
+        client
+            .write_all(&write_command.encode().expect("encode WRITE command"))
+            .expect("send WRITE command");
+
+        for (r2t_sn, buffer_offset, transfer_tag) in [(0_u32, 0_u32, 1_u32), (1, 262_144, 2)] {
+            let r2t = read_pdu(&mut client);
+            assert_eq!(r2t.header()[0] & 0x3F, 0x31);
+            assert_eq!(
+                u32::from_be_bytes(r2t.header()[20..24].try_into().expect("TTT")),
+                transfer_tag
+            );
+            assert_eq!(
+                u32::from_be_bytes(r2t.header()[24..28].try_into().expect("R2T StatSN")),
+                1,
+                "R2T must not advance StatSN"
+            );
+            assert_eq!(
+                u32::from_be_bytes(r2t.header()[36..40].try_into().expect("R2TSN")),
+                r2t_sn
+            );
+            assert_eq!(
+                u32::from_be_bytes(r2t.header()[40..44].try_into().expect("BufferOffset")),
+                buffer_offset
+            );
+            assert_eq!(
+                u32::from_be_bytes(
+                    r2t.header()[44..48]
+                        .try_into()
+                        .expect("DesiredDataTransferLength")
+                ),
+                256 * 1024
+            );
+
+            let mut data_out = IscsiPdu::new(0x05);
+            data_out.header_mut()[1] = 0x80; // Final Data-Out for this R2T.
+            data_out.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
+            data_out.header_mut()[20..24].copy_from_slice(&transfer_tag.to_be_bytes());
+            data_out.header_mut()[28..32].copy_from_slice(&1_u32.to_be_bytes());
+            data_out.header_mut()[36..40].copy_from_slice(&0_u32.to_be_bytes());
+            data_out.header_mut()[40..44].copy_from_slice(&buffer_offset.to_be_bytes());
+            data_out.set_data_segment(vec![0xB7; 256 * 1024]);
+            client
+                .write_all(&data_out.encode().expect("encode Data-Out"))
+                .expect("send Data-Out");
+        }
+
+        let write_response = read_pdu(&mut client);
+        assert_eq!(write_response.header()[0] & 0x3F, 0x21);
+        assert_eq!(write_response.header()[3], 0x00);
+        assert_eq!(
+            u32::from_be_bytes(
+                write_response.header()[24..28]
+                    .try_into()
+                    .expect("write response StatSN")
+            ),
+            1
+        );
+
+        let mut read_command = IscsiPdu::new(0x01);
+        read_command.header_mut()[1] = 0xC0; // Final + read.
+        read_command.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
+        read_command.header_mut()[20..24].copy_from_slice(&512_u32.to_be_bytes());
+        read_command.header_mut()[24..28].copy_from_slice(&12_u32.to_be_bytes());
+        read_command.header_mut()[28..32].copy_from_slice(&2_u32.to_be_bytes());
+        let mut read_cdb = [0_u8; 16];
+        read_cdb[0] = 0x28;
+        read_cdb[5] = 1023;
+        read_cdb[8] = 1;
+        read_command.header_mut()[32..48].copy_from_slice(&read_cdb);
+        client
+            .write_all(&read_command.encode().expect("encode READ command"))
+            .expect("send READ command");
+        let read_response = read_pdu(&mut client);
+        assert_eq!(read_response.header()[0] & 0x3F, 0x25);
+        assert_eq!(read_response.data_segment(), vec![0xB7; 512]);
+
+        let mut logout = IscsiPdu::new(0x06);
+        logout.header_mut()[16..20].copy_from_slice(&13_u32.to_be_bytes());
+        logout.header_mut()[24..28].copy_from_slice(&13_u32.to_be_bytes());
+        logout.header_mut()[28..32].copy_from_slice(&3_u32.to_be_bytes());
+        client
+            .write_all(&logout.encode().expect("encode logout"))
+            .expect("send logout");
+        assert_eq!(read_pdu(&mut client).header()[0] & 0x3F, 0x26);
+
+        server
+            .join()
+            .expect("server thread")
+            .expect("serve connection");
     }
 
     #[test]
