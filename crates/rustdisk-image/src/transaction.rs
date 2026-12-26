@@ -124,7 +124,7 @@ impl Error for TransactionError {}
 /// not be replayed. An incomplete final record is reported separately.
 /// Complete-record corruption is always an error, never treated as a torn tail.
 pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionError> {
-    if bytes.len() as u64 > MAX_JOURNAL_BYTES {
+    if bytes.len() > MAX_JOURNAL_BYTES {
         return Err(TransactionError::JournalTooLarge);
     }
 
