@@ -308,6 +308,16 @@ struct FileTransactionJournalState {
     poisoned: bool,
 }
 
+impl Drop for FileTransactionJournal {
+    fn drop(&mut self) {
+        let state = self
+            .state
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = state.file.unlock();
+    }
+}
+
 impl FileTransactionJournal {
     /// Opens a journal, validates it, and removes any uncommitted final
     /// transaction before returning the committed transactions for recovery.
