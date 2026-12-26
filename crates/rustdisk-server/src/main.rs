@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use rustdisk_image::ReadOnlyRawImage;
 use rustdisk_image::cow::{CowDisk, OverlayMode};
+use rustdisk_server::chap_vault::{ChapVaultError, WindowsChapCredentialVault};
 use rustdisk_server::iscsi_tcp::LoopbackIscsiListener;
 use rustdisk_server::login::LoginPolicy;
 use rustdisk_server::scsi::ScsiTarget;
-use rustdisk_server::server_config::ServerConfig;
+use rustdisk_server::server_config::{AuthenticationMode, ServerConfig};
 
 const USAGE: &str = "RustDisk server
 
@@ -32,10 +33,10 @@ OPTIONS:
     --version       Print version
 
 LOGICAL_BLOCK_SIZE defaults to 512 bytes. Image creation never overwrites an
-existing path. Both iSCSI commands are unauthenticated development modes bound
-to 127.0.0.1 only and are not suitable for LAN use. serve-loopback accepts one
-session; serve-loopback-config loads per-initiator overlays and accepts up to
-32 concurrent sessions. See docs/server-config.md for the config format.";
+existing path. serve-loopback remains an unauthenticated development mode. serve-loopback-config
+supports AuthMethod=None or Windows Credential Manager-backed CHAP; both bind
+to 127.0.0.1 only and are not suitable for LAN use. The configured service
+accepts up to 32 concurrent sessions. See docs/server-config.md for details.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -278,6 +279,36 @@ fn validate_server_config(config: &ServerConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn load_configured_chap_authentication(
+    config: &ServerConfig,
+) -> Result<Option<rustdisk_server::chap::ChapAuthConfig>, String> {
+    if config.authentication == AuthenticationMode::None {
+        return Ok(None);
+    }
+
+    let initiator_names = config
+        .clients
+        .iter()
+        .map(|client| client.initiator_name.as_str())
+        .collect::<Vec<_>>();
+    WindowsChapCredentialVault::new()
+        .load_auth_config(
+            &config.target_name,
+            &initiator_names,
+            config.require_mutual_chap,
+        )
+        .map(Some)
+        .map_err(|error| match error {
+            ChapVaultError::UnsupportedPlatform => {
+                "CHAP mode requires Windows Credential Manager on the service host".to_owned()
+            }
+            ChapVaultError::CredentialNotFound => {
+                "CHAP credentials are missing; provision every configured initiator in Windows Credential Manager".to_owned()
+            }
+            other => format!("could not load protected CHAP credentials: {other}"),
+        })
+}
+
 fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Help => {
@@ -336,14 +367,23 @@ fn run(command: Command) -> Result<(), String> {
                 println!("  Journal: {}", client.journal_path.display());
                 println!("  Mode: {:?}", client.overlay_mode);
             }
-            println!("Configuration, base images, and existing overlay sizes are valid.");
+            let chap_authentication = load_configured_chap_authentication(&config)?;
+            println!("Authentication: {:?}", config.authentication);
+            if config.require_mutual_chap {
+                println!("Mutual CHAP: required");
+            }
+            if chap_authentication.is_some() {
+                println!("Protected CHAP credentials: available for all configured clients");
+            }
+            println!("Configuration, base images, protected credentials, and existing overlay sizes are valid.");
             println!("Journal replay and overlay recovery are checked when each client connects.");
-            println!("The service remains loopback-only and unauthenticated.");
+            println!("The service remains loopback-only.");
             Ok(())
         }
         Command::ServeLoopbackConfig { path } => {
             let config = ServerConfig::load(&path)
                 .map_err(|error| format!("could not load {}: {error}", path.display()))?;
+            let chap_authentication = load_configured_chap_authentication(&config)?;
             let registry = Arc::new(
                 config
                     .client_registry()
@@ -358,17 +398,26 @@ fn run(command: Command) -> Result<(), String> {
             println!("Target: {}", config.target_name);
             println!("Configured clients: {}", registry.len());
             println!("Concurrent session limit: 32");
-            println!("Access: unauthenticated loopback only; not suitable for LAN use.");
-            listener
-                .serve_forever_with_registry(
-                    LoginPolicy {
-                        target_name: config.target_name,
-                        max_recv_data_segment_length: config.max_recv_data_segment_length,
-                        allow_unauthenticated_loopback: true,
-                    },
-                    registry,
-                )
-                .map_err(|error| format!("iSCSI service failed: {error}"))
+
+            let policy = LoginPolicy {
+                target_name: config.target_name,
+                max_recv_data_segment_length: config.max_recv_data_segment_length,
+                allow_unauthenticated_loopback: chap_authentication.is_none(),
+            };
+            match chap_authentication {
+                Some(authentication) => {
+                    println!("Access: CHAP-authenticated loopback only; not suitable for LAN use.");
+                    listener
+                        .serve_forever_with_chap_registry(policy, authentication, registry)
+                        .map_err(|error| format!("CHAP iSCSI service failed: {error}"))
+                }
+                None => {
+                    println!("Access: unauthenticated loopback only; not suitable for LAN use.");
+                    listener
+                        .serve_forever_with_registry(policy, registry)
+                        .map_err(|error| format!("iSCSI service failed: {error}"))
+                }
+            }
         }
         Command::ServeLoopback {
             base_path,
