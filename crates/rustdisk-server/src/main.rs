@@ -18,11 +18,13 @@ USAGE:
     rustdisk-server --version
     rustdisk-server inspect-image <IMAGE_PATH> [LOGICAL_BLOCK_SIZE]
     rustdisk-server create-image <IMAGE_PATH> <SIZE_BYTES> [LOGICAL_BLOCK_SIZE]
+    rustdisk-server validate-config <CONFIG_PATH>
     rustdisk-server serve-loopback-config <CONFIG_PATH>
 
 COMMANDS:
     inspect-image   Validate and display a raw disk image
     create-image    Create a new, zero-filled sparse raw disk image
+    validate-config Check config and base images without starting service
     serve-loopback-config  Serve configured clients on 127.0.0.1
 
 OPTIONS:
@@ -55,6 +57,9 @@ enum Command {
         target_name: String,
         port: u16,
         logical_block_size: u32,
+    },
+    ValidateConfig {
+        path: PathBuf,
     },
     ServeLoopbackConfig {
         path: PathBuf,
@@ -117,6 +122,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 path: PathBuf::from(path),
                 size_bytes,
                 logical_block_size,
+            })
+        }
+        "validate-config" => {
+            let path = args
+                .next()
+                .ok_or_else(|| "validate-config requires a config file path".to_owned())?;
+            if args.next().is_some() {
+                return Err("too many arguments for validate-config".to_owned());
+            }
+            Ok(Command::ValidateConfig {
+                path: PathBuf::from(path),
             })
         }
         "serve-loopback-config" => {
@@ -237,6 +253,90 @@ fn run(command: Command) -> Result<(), String> {
             println!("Capacity: {size_bytes} bytes");
             println!("Logical block size: {logical_block_size} bytes");
             println!("Existing files are never overwritten.");
+            Ok(())
+        }
+        Command::ValidateConfig { path } => {
+            let config = ServerConfig::load(&path)
+                .map_err(|error| format!("could not load {}: {error}", path.display()))?;
+            let registry = config
+                .client_registry()
+                .map_err(|error| format!("invalid client registry: {error}"))?;
+
+            println!("Target: {}", config.target_name);
+            println!("Listen address: 127.0.0.1:{}", config.port);
+            println!("Configured clients: {}", registry.len());
+
+            for client in &config.clients {
+                let image = ReadOnlyRawImage::open(
+                    &client.base_image_path,
+                    client.logical_block_size_bytes,
+                )
+                .map_err(|error| {
+                    format!(
+                        "invalid base image for {} at {}: {error}",
+                        client.initiator_name,
+                        client.base_image_path.display()
+                    )
+                })?;
+                let geometry = image.geometry();
+
+                if client.overlay_mode == OverlayMode::Disposable
+                    && (client.overlay_path.exists() || client.journal_path.exists())
+                {
+                    return Err(format!(
+                        "disposable overlay for {} already exists; inspect and remove stale files before starting",
+                        client.initiator_name
+                    ));
+                }
+
+                if client.overlay_path.exists() {
+                    let metadata = std::fs::metadata(&client.overlay_path).map_err(|error| {
+                        format!(
+                            "could not inspect overlay {}: {error}",
+                            client.overlay_path.display()
+                        )
+                    })?;
+                    if !metadata.is_file() || metadata.len() != geometry.capacity_bytes() {
+                        return Err(format!(
+                            "overlay {} must be a regular file with capacity {} bytes",
+                            client.overlay_path.display(),
+                            geometry.capacity_bytes()
+                        ));
+                    }
+                }
+
+                for journal_path in [&client.journal_path] {
+                    if journal_path.exists() {
+                        let metadata = std::fs::metadata(journal_path).map_err(|error| {
+                            format!(
+                                "could not inspect journal {}: {error}",
+                                journal_path.display()
+                            )
+                        })?;
+                        if !metadata.is_file() {
+                            return Err(format!(
+                                "journal {} must be a regular file",
+                                journal_path.display()
+                            ));
+                        }
+                    }
+                }
+
+                println!("Client: {}", client.initiator_name);
+                println!("  Base image: {}", client.base_image_path.display());
+                println!("  Capacity: {} bytes", geometry.capacity_bytes());
+                println!(
+                    "  Logical block size: {} bytes",
+                    geometry.logical_block_size_bytes()
+                );
+                println!("  Overlay: {}", client.overlay_path.display());
+                println!("  Journal: {}", client.journal_path.display());
+                println!("  Mode: {:?}", client.overlay_mode);
+            }
+
+            println!("Configuration and base-image geometry are valid.");
+            println!("Journal replay and overlay recovery are checked when each client connects.");
+            println!("The service remains loopback-only and unauthenticated.");
             Ok(())
         }
         Command::ServeLoopbackConfig { path } => {
@@ -376,6 +476,16 @@ mod tests {
                 path: PathBuf::from("new.img"),
                 size_bytes: 1_048_576,
                 logical_block_size: 4096,
+            })
+        );
+    }
+
+    #[test]
+    fn parses_validate_config_command() {
+        assert_eq!(
+            parse_args(args(&["rustdisk-server", "validate-config", "rustdisk-server.conf"])),
+            Ok(Command::ValidateConfig {
+                path: PathBuf::from("rustdisk-server.conf"),
             })
         );
     }
