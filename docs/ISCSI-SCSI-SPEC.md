@@ -72,14 +72,12 @@ This is a candidate baseline for a direct-access block LUN, not an assertion tha
 |---|---|---|
 | TEST UNIT READY | Implemented in command processor | Returns GOOD; target readiness state is currently assumed once CowDisk opens |
 | INQUIRY | Standard page implemented | VPD pages are not implemented |
-| REQUEST SENSE | Not implemented in command processor | Typed sense data is returned with CHECK CONDITION for the future transport layer to encode |
+| REQUEST SENSE | Implemented | Returns fixed-format sense data for the previous CHECK CONDITION |
 | READ CAPACITY (10) | Implemented | Correct last LBA and logical block length for the 32-bit command |
-| READ CAPACITY (16) | Not implemented | Required for large-capacity initiators |
-| READ (10) | Implemented | Bounds and exact transfer length validated |
-| WRITE (10) | Implemented | Full-block overlay writes; multi-block writes are currently committed one block at a time |
-| READ/WRITE (16) | Not implemented | Future extension |
-| SYNCHRONIZE CACHE (10) | Implemented conservatively | Accepted because each overlay block write is journal-committed and synced before completion |
-| SYNCHRONIZE CACHE (16) | Not implemented | Future extension |
+| READ CAPACITY (16) | Implemented | Returns 64-bit last LBA and logical block length |
+| READ (10)/(16) | Implemented | Bounds and exact transfer length validated |
+| WRITE (10)/(16) | Implemented | Full-block overlay writes; multi-block writes are currently committed one block at a time |
+| SYNCHRONIZE CACHE (10)/(16) | Implemented conservatively | Accepted because each overlay block write is journal-committed and synced before completion |
 | MODE SENSE (6)/(10) | Conservative | Report only supported pages |
 | REPORT LUNS | Implement | Only exposed LUNs |
 | START STOP UNIT | Safe behavior | Must not power down shared server media |
@@ -89,7 +87,7 @@ This is a candidate baseline for a direct-access block LUN, not an assertion tha
 | Persistent Reservation IN/OUT | Defer for single-server MVP unless required | Required before PR-based clustered ownership claims |
 | COMPARE AND WRITE | Defer unless required | Requires atomic block semantics |
 
-For unsupported commands, return a CHECK CONDITION with ILLEGAL REQUEST. The initial command processor returns sense fields as a typed result; fixed/descriptor sense encoding and iSCSI response integration are not implemented yet. Never return GOOD while silently ignoring an operation that changes data or device state.
+For unsupported commands, return a CHECK CONDITION with ILLEGAL REQUEST. The initial command processor returns typed sense fields and supports fixed-format REQUEST SENSE; descriptor sense and iSCSI response integration are not implemented yet. Single-command data transfers are capped at 16 MiB until the transport layer can stream bounded segments. Never return GOOD while silently ignoring an operation that changes data or device state.
 
 ## 5. Status, sense, and unit attention
 
