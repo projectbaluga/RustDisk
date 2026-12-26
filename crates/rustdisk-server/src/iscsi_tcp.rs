@@ -997,10 +997,7 @@ mod tests {
         data_out.header_mut()[36..40].copy_from_slice(&2_u32.to_be_bytes());
         data_out.header_mut()[40..44].copy_from_slice(&4096_u32.to_be_bytes());
 
-        assert_eq!(
-            super::validate_data_out_sequence(&data_out, 5, 2, 4096),
-            Ok(())
-        );
+        assert!(super::validate_data_out_sequence(&data_out, 5, 2, 4096).is_ok());
 
         data_out.header_mut()[28..32].copy_from_slice(&6_u32.to_be_bytes());
         assert!(matches!(
