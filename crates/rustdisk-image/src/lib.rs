@@ -123,11 +123,10 @@ impl ReadOnlyRawImage {
         destination: &mut [u8],
     ) -> Result<(), RawImageError> {
         let byte_range = self.geometry.byte_range(range)?;
-        let expected = usize::try_from(byte_range.length()).map_err(|_| {
-            RawImageError::TransferTooLarge {
+        let expected =
+            usize::try_from(byte_range.length()).map_err(|_| RawImageError::TransferTooLarge {
                 byte_length: byte_range.length(),
-            }
-        })?;
+            })?;
 
         if destination.len() != expected {
             return Err(RawImageError::BufferLengthMismatch {
@@ -193,9 +192,9 @@ fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> io::Res
                 "read length cannot be represented as a file offset",
             )
         })?;
-        offset = offset.checked_add(advance).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "file offset overflowed")
-        })?;
+        offset = offset
+            .checked_add(advance)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file offset overflowed"))?;
         buffer = &mut buffer[bytes_read..];
     }
 
@@ -209,8 +208,8 @@ mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::thread;
 
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
