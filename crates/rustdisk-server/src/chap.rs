@@ -28,6 +28,12 @@ pub enum ChapError {
     UnknownInitiator,
     /// The operating system cryptographic random source failed.
     EntropyUnavailable,
+    /// The target identity is empty or malformed.
+    InvalidTargetName,
+    /// Mutual CHAP requires a separately provisioned target secret.
+    MutualSecretRequired,
+    /// Initiator and target authentication must use different secrets.
+    SharedSecretBetweenRoles,
     /// A CHAP binary value is malformed or has the wrong length.
     InvalidBinaryValue,
 }
@@ -39,6 +45,9 @@ impl fmt::Display for ChapError {
             Self::InvalidSecretLength => "CHAP secret must be exactly 16 bytes",
             Self::UnknownInitiator => "no CHAP credential configured for initiator",
             Self::EntropyUnavailable => "operating-system cryptographic random source failed",
+            Self::InvalidTargetName => "invalid CHAP target name",
+            Self::MutualSecretRequired => "mutual CHAP requires a target secret",
+            Self::SharedSecretBetweenRoles => "initiator and target CHAP secrets must differ",
             Self::InvalidBinaryValue => "invalid CHAP binary value",
         };
         formatter.write_str(message)
@@ -74,6 +83,12 @@ impl Drop for ChapSecret {
     }
 }
 
+impl ChapSecret {
+    fn constant_time_eq(&self, other: &Self) -> bool {
+        bool::from(self.0.ct_eq(&other.0))
+    }
+}
+
 impl fmt::Debug for ChapSecret {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("ChapSecret([REDACTED])")
@@ -84,7 +99,7 @@ impl fmt::Debug for ChapSecret {
 ///
 /// This is a primitive for tests and a future protected credential provider.
 /// It is not persistent and must not be populated from plaintext server config.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ChapCredentialStore {
     credentials: BTreeMap<String, ChapSecret>,
 }
@@ -128,6 +143,70 @@ impl ChapCredentialStore {
     pub fn is_empty(&self) -> bool {
         self.credentials.is_empty()
     }
+
+    fn contains_secret(&self, candidate: &ChapSecret) -> bool {
+        self.credentials
+            .values()
+            .any(|secret| secret.constant_time_eq(candidate))
+    }
+}
+
+/// Complete CHAP identity and credential policy for one target.
+///
+/// Initiator and target authentication use separate secrets. The target
+/// secret is used only when the initiator requests mutual authentication.
+#[derive(Debug, Clone)]
+pub struct ChapAuthConfig {
+    initiator_credentials: ChapCredentialStore,
+    target_name: String,
+    target_secret: Option<ChapSecret>,
+    require_mutual_authentication: bool,
+}
+
+impl ChapAuthConfig {
+    /// Creates a CHAP policy after validating target identity and secret roles.
+    pub fn new(
+        initiator_credentials: ChapCredentialStore,
+        target_name: impl Into<String>,
+        target_secret: Option<ChapSecret>,
+        require_mutual_authentication: bool,
+    ) -> Result<Self, ChapError> {
+        let target_name = target_name.into();
+        if target_name.trim().is_empty() || target_name.contains('\\0') {
+            return Err(ChapError::InvalidTargetName);
+        }
+        if require_mutual_authentication && target_secret.is_none() {
+            return Err(ChapError::MutualSecretRequired);
+        }
+        if target_secret
+            .as_ref()
+            .is_some_and(|secret| initiator_credentials.contains_secret(secret))
+        {
+            return Err(ChapError::SharedSecretBetweenRoles);
+        }
+        Ok(Self {
+            initiator_credentials,
+            target_name,
+            target_secret,
+            require_mutual_authentication,
+        })
+    }
+
+    pub(crate) fn initiator_secret(&self, name: &str) -> Result<&ChapSecret, ChapError> {
+        self.initiator_credentials.get(name)
+    }
+
+    pub(crate) fn target_name(&self) -> &str {
+        &self.target_name
+    }
+
+    pub(crate) fn target_secret(&self) -> Option<&ChapSecret> {
+        self.target_secret.as_ref()
+    }
+
+    pub(crate) const fn require_mutual_authentication(&self) -> bool {
+        self.require_mutual_authentication
+    }
 }
 
 /// One target-generated CHAP challenge.
@@ -137,11 +216,20 @@ pub struct ChapChallenge {
     value: [u8; CHAP_RESPONSE_BYTES],
 }
 
+impl Drop for ChapChallenge {
+    fn drop(&mut self) {
+        self.value.zeroize();
+    }
+}
+
 impl ChapChallenge {
     /// Generates a random identifier and 128-bit challenge from the OS CSPRNG.
     pub fn generate() -> Result<Self, ChapError> {
         let mut random = [0_u8; CHAP_RESPONSE_BYTES + 1];
-        getrandom::fill(&mut random).map_err(|_| ChapError::EntropyUnavailable)?;
+        if getrandom::fill(&mut random).is_err() {
+            random.zeroize();
+            return Err(ChapError::EntropyUnavailable);
+        }
         let identifier = random[0];
         let mut value = [0_u8; CHAP_RESPONSE_BYTES];
         value.copy_from_slice(&random[1..]);
