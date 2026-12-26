@@ -13,13 +13,14 @@ End-to-end success means a supported physical client obtains PXE configuration, 
 ## Current baseline
 
 - Product and engineering requirements are documented.
+- CCBoot's published server, storage, network, and client hardware guidance is captured in docs/REFERENCE-HARDWARE-PROFILES.md and used as RustDisk's initial test-profile baseline.
 - Detailed iSCSI/SCSI, Windows host I/O, physical boot PoC, dependency/license, and compatibility drafts are in docs/.
 - A minimal dependency-free Cargo workspace exists with a core crate and placeholder server binary.
 - GitHub Actions Rust checks passed on Windows and Ubuntu; documentation checks also passed.
 - No functional PXE, iSCSI, block-storage, COW, dashboard, or Windows boot code exists yet.
 - No project-wide license has been selected.
 
-See docs/PHASE-0-READINESS.md for the current readiness gate.
+See docs/PHASE-0-READINESS.md for the current readiness gate and docs/REFERENCE-HARDWARE-PROFILES.md for the CCBoot-derived hardware sizing profiles. Do not ask the project owner to restate specifications that are already in the reference documentation.
 
 ## Non-negotiable principles
 
@@ -152,8 +153,8 @@ Use identical server/client hardware, firmware, OS image, NICs, switch, network,
 
 ## Immediate order
 
-1. Record actual server/client hardware and create an isolated PXE test network.
+1. Use the CCBoot-derived hardware profiles as the default lab/test baseline and document any deviation in the test report.
 2. Audit candidate iSCSI implementations against the detailed protocol matrix and Windows build.
 3. Confirm the project license and third-party distribution model.
-4. Run the physical Windows boot PoC and record a GO/CONDITIONAL GO/NO-GO report.
+4. Run the physical Windows boot PoC using the reference hardware profile and record a GO/CONDITIONAL GO/NO-GO report.
 5. After the boot-path gate, implement the first testable server/service and storage vertical slice.
