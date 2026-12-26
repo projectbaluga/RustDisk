@@ -1,6 +1,6 @@
 # RustDisk Storage Design
 
-Version 1.1 | Design baseline; no backing-image or storage format is implemented yet.
+Version 1.2 | Initial read-only raw-image component implemented; writable storage is not implemented.
 
 ## Goals
 
@@ -27,9 +27,19 @@ The shared core crate provides an initial platform-independent geometry contract
 - Valid LBA ranges are converted to byte offset/length using checked multiplication.
 - Empty ranges are allowed at or before the exact end of the device.
 
-The primitive does not select a fixed sector size and does not perform I/O. Actual supported logical block sizes remain subject to initiator and hardware validation.
+The geometry primitive does not select a fixed sector size and does not perform I/O. The rustdisk-image crate opens regular raw-image files read-only, captures their capacity at open, and performs bounded positional reads using this geometry contract. It requires an exact-size destination buffer and reports short reads as errors. Actual supported logical block sizes remain subject to initiator and hardware validation.
 
-Before any storage operation, validate range arithmetic, capacity, alignment, transfer-size limits, permissions, and image/overlay generation.
+Before any storage operation, validate range arithmetic, capacity, alignment, transfer-size limits, permissions, and image/overlay generation. The current image reader does not expose writes, flush operations, overlay support, or image mutation.
+
+## Raw-image reader boundary
+
+The current read-only reader is a first prototype, not a complete storage engine:
+- It opens a regular image file without write access.
+- On Windows, its open-sharing mode permits other readers but denies concurrent write/delete handles while it is open.
+- On Unix, the handle itself is read-only; deployment permissions and image-version ownership must prevent external writers.
+- Reads use explicit file offsets, support short-read loops, and do not share a mutable seek cursor between concurrent callers.
+- A caller must provide a buffer exactly equal to the validated block-range length.
+- The initial implementation does not cache data, modify the image, provide crash recovery, or prove power-loss durability.
 
 ## Read resolution
 

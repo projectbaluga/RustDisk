@@ -1,0 +1,12 @@
+[package]
+name = "rustdisk-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rustdisk-core = { path = "../rustdisk-core" }
+
+[lints]
+workspace = true

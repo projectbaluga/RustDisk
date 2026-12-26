@@ -7,6 +7,13 @@ name = "rustdisk-core"
 version = "0.1.0"
 
 [[package]]
+name = "rustdisk-image"
+version = "0.1.0"
+dependencies = [
+ "rustdisk-core",
+]
+
+[[package]]
 name = "rustdisk-server"
 version = "0.1.0"
 dependencies = [

@@ -6,7 +6,7 @@ RustDisk is an independent project to build a reliable, high-performance diskles
 
 RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Early engineering scaffold.** RustDisk is not production-ready. The shared core now includes validated block geometry and LBA range conversion. Windows network boot, an iSCSI target, virtual block I/O, copy-on-write overlays, and write-back recovery have not yet been implemented or proven.
+> **Project status: Early engineering scaffold.** RustDisk is not production-ready. The shared core validates block geometry and LBA ranges, and the image crate provides a read-only raw-image reader. Writable virtual disks, iSCSI serving, network boot, copy-on-write overlays, and write-back recovery have not yet been implemented or proven.
 
 ## Product goals
 
@@ -50,7 +50,8 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 |---|---|
 | Product and engineering roadmap | Documented |
 | PRD, SRS and architecture baseline | Documented |
-| Checked block geometry and LBA range conversion | Implemented in core; unit-tested |
+| Checked block geometry and LBA range conversion | Implemented in core; Windows and Ubuntu CI passed |
+| Read-only raw-image reader | Implemented in rustdisk-image; Windows and Ubuntu CI passed |
 | iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
 | Dependency/license audit and compatibility matrix | Drafted |
 | Minimal Rust workspace | Created |
@@ -58,13 +59,13 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
 | iSCSI target | Not implemented |
-| Backing-image file I/O | Not implemented |
+| Writable backing-image I/O | Not implemented |
 | Copy-on-write/write-back | Not implemented |
 | Windows network boot | Not proven |
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable remains a scaffold. It does not start network or storage services.
+The server executable remains a scaffold. It does not start network or storage services; the image reader is currently a library component only.
 
 ## Documentation
 
@@ -84,6 +85,12 @@ The server executable remains a scaffold. It does not start network or storage s
 - [Security baseline](docs/SECURITY.md)
 - [Test strategy](docs/TEST-STRATEGY.md)
 - [Architecture Decision Records](docs/adr/)
+
+## Workspace components
+
+- rustdisk-core — shared domain types and validated block geometry.
+- rustdisk-image — read-only raw-image access with bounded positional reads.
+- rustdisk-server — placeholder executable; no services are started.
 
 ## Workspace commands
 

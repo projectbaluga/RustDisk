@@ -38,6 +38,7 @@ The first deployable may host these modules in one Windows service process. Inte
 | iSCSI target | Discovery, login, sessions, command dispatch | Protocol/resource limits |
 | SCSI | LUN behavior and command validation | Strict bounds |
 | Block layer | Virtual disk LBA operations | No DB in hot path |
+| Raw-image reader | Bounded, positional reads from image files | Read-only handle; capacity fixed at open |
 | Image manager | Image IDs and immutable versions | Normal clients read-only |
 | Overlay | Per-client mapping, journal, recovery | Client isolation |
 | Cache | Bounded, version-aware cache | Correct invalidation |

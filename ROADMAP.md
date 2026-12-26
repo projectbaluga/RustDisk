@@ -15,10 +15,11 @@ End-to-end success means a supported physical client obtains PXE configuration, 
 - Product and engineering requirements are documented.
 - RustDisk's initial hardware planning and lab profiles are captured in docs/HARDWARE-SIZING.md.
 - Checked block geometry and LBA-to-byte range conversion are implemented in the shared core crate with unit tests.
+- A read-only raw-image reader uses explicit-offset reads and is covered by unit/integration tests.
 - Detailed iSCSI/SCSI, Windows host I/O, physical boot PoC, dependency/license, and compatibility drafts are in docs/.
-- The workspace remains dependency-free; the server binary is still a scaffold.
+- The workspace has no external Rust runtime dependencies; the server binary is still a scaffold.
 - GitHub Actions checks pass for Windows, Ubuntu, and documentation validation.
-- No functional PXE, iSCSI, backing-image I/O, COW, dashboard, or Windows boot code exists yet.
+- No writable backing-image I/O, iSCSI target, COW, dashboard, or Windows boot code exists yet.
 - No project-wide license has been selected.
 
 See docs/PHASE-0-READINESS.md for the current readiness gate and docs/HARDWARE-SIZING.md for provisional RustDisk lab profiles. These profiles are planning estimates, not certified requirements or capacity guarantees.
@@ -62,7 +63,7 @@ Exit: every P0 requirement has a verification method; critical unknowns have exp
 
 Create Rust workspace and module boundaries; formatting/lint/test/CI; config validation; structured logs; diagnostics; error taxonomy; Windows service install/start/stop; privilege/ACL/firewall design; graceful shutdown. Start as a modular monolith, not microservices.
 
-**Current status:** The shared core crate now validates disk capacity, logical block size, LBA range bounds, and LBA-to-byte conversion. The server executable remains a placeholder. Next build on this geometry contract with a raw-image read-only backend and explicit file-I/O tests.
+**Current status:** The shared core validates disk capacity, logical block size, LBA range bounds, and LBA-to-byte conversion. The image crate provides a read-only raw-image reader with checked offsets and positional reads. The server executable remains a placeholder. Next define and test a writable-image durability contract before adding any write path.
 
 Exit: clean build/tests; service installs, starts, reports health, shuts down safely, and rejects invalid config.
 
@@ -82,7 +83,7 @@ Exit: a physical Windows client completes the entire remote-disk boot and repeat
 
 ## Phase 4 — Virtual block and image foundation
 
-Start with raw image backing. Build validated geometry and bounded read-only block operations first. Define capacity, logical sector size, alignment, bounds, discard. Separate block abstraction from Windows file I/O. Validate buffered/unbuffered and overlapped I/O, flush and sharing semantics. Add immutable image IDs/versions and validation.
+Start with raw image backing. Build validated geometry and bounded read-only block operations first; the initial reader is now implemented. Define capacity, logical sector size, alignment, bounds, discard. Separate block abstraction from Windows file I/O. Validate buffered/unbuffered and overlapped I/O, flush and sharing semantics. Add immutable image IDs/versions and validation.
 
 Exit: reference read/write tests pass; bounds, alignment, flush, shutdown, and base protection pass.
 
@@ -158,4 +159,4 @@ Use fixed server/client hardware, firmware, OS image, NICs, switch, network, wor
 2. Audit candidate iSCSI implementations against the detailed protocol matrix and Windows build.
 3. Confirm the project license and third-party distribution model.
 4. Run the physical Windows boot PoC using the initial test profile and record a GO/CONDITIONAL GO/NO-GO report.
-5. Build the raw-image read-only block backend after the geometry and range validation layer passes CI.
+5. Define crash-safe writable backing and flush semantics; do not add writes until a fault-tested durability contract is approved.

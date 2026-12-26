@@ -14,7 +14,8 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 | Testable requirements | SRS | Draft committed |
 | High-level system boundaries | Architecture | Draft committed |
 | Storage model | COW/storage design | Draft committed |
-| Core storage primitive | Checked geometry and LBA range conversion | Implemented with unit tests |
+| Core storage primitive | Checked geometry and LBA range conversion | Implemented; Windows and Ubuntu CI passed |
+| Image access | Read-only raw-image reader | Implemented; Windows and Ubuntu CI passed |
 | iSCSI/SCSI | Protocol specification | Draft committed |
 | Windows host I/O | Windows I/O design | Draft committed |
 | Boot feasibility | Physical Windows boot PoC plan | Draft committed |
@@ -30,10 +31,10 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 ## 3. Current truth
 
 - The shared core crate now validates non-zero disk capacity, logical block size, capacity alignment, LBA addition, range bounds, and LBA-to-byte conversion.
-- These are pure validation primitives only; no backing-image file I/O or block service exists.
+- The rustdisk-image crate provides bounded read-only raw-image reads using explicit offsets; it does not expose writes, flush operations, overlays, or a network block service.
 - The server executable remains a placeholder.
 - There are no third-party Rust runtime dependencies in the workspace.
-- No DHCP, ProxyDHCP, TFTP, iPXE control, iSCSI target, SCSI block service, virtual disk engine, COW overlay, write-back journal, dashboard, or Windows service is implemented.
+- No DHCP, ProxyDHCP, TFTP, iPXE control, iSCSI target, writable SCSI block service, COW overlay, write-back journal, dashboard, or Windows service is implemented.
 - No physical Windows 11 network boot has been demonstrated.
 - No storage durability guarantee has been empirically validated.
 - No end-to-end performance benchmark has been run.
@@ -92,4 +93,4 @@ These successful runs validate the documented scaffold and current checked core 
 2. Audit candidate iSCSI implementations for exact license, Windows build, protocol coverage, and maintenance.
 3. Decide the RustDisk project license before accepting outside contributions or distributing binaries.
 4. Run the physical boot experiment with a disposable target using the selected RustDisk test profile.
-5. Implement and test raw-image read-only block I/O on top of the geometry contract.
+5. Define and fault-test the writable-image transaction and flush contract before implementing any write path.

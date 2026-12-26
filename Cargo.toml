@@ -1,10 +1,12 @@
 [workspace]
 members = [
     "crates/rustdisk-core",
+    "crates/rustdisk-image",
     "crates/rustdisk-server",
 ]
 default-members = [
     "crates/rustdisk-core",
+    "crates/rustdisk-image",
     "crates/rustdisk-server",
 ]
 resolver = "2"
