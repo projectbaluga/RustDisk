@@ -1,4 +1,5 @@
 use std::env;
+use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -10,16 +11,18 @@ USAGE:
     rustdisk-server --help
     rustdisk-server --version
     rustdisk-server inspect-image <IMAGE_PATH> [LOGICAL_BLOCK_SIZE]
+    rustdisk-server create-image <IMAGE_PATH> <SIZE_BYTES> [LOGICAL_BLOCK_SIZE]
 
 COMMANDS:
     inspect-image   Validate and display a raw disk image
+    create-image    Create a new, zero-filled sparse raw disk image
 
 OPTIONS:
     --help          Print this help
     --version       Print version
 
-LOGICAL_BLOCK_SIZE defaults to 512 bytes. This command opens the image
-read-only; it does not modify image contents or start network services.";
+LOGICAL_BLOCK_SIZE defaults to 512 bytes. Image creation never overwrites an
+existing path. Inspection opens images read-only; no network services start.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -27,6 +30,11 @@ enum Command {
     Version,
     InspectImage {
         path: PathBuf,
+        logical_block_size: u32,
+    },
+    CreateImage {
+        path: PathBuf,
+        size_bytes: u64,
         logical_block_size: u32,
     },
 }
@@ -55,15 +63,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             let path = args
                 .next()
                 .ok_or_else(|| "inspect-image requires an image path".to_owned())?;
-            let logical_block_size = match args.next() {
-                Some(value) => value
-                    .parse::<u32>()
-                    .map_err(|_| "logical block size must be a positive integer".to_owned())?,
-                None => 512,
-            };
-            if logical_block_size == 0 {
-                return Err("logical block size must be greater than zero".to_owned());
-            }
+            let logical_block_size = parse_block_size(args.next())?;
             if args.next().is_some() {
                 return Err("too many arguments for inspect-image".to_owned());
             }
@@ -72,8 +72,67 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 logical_block_size,
             })
         }
+        "create-image" => {
+            let path = args
+                .next()
+                .ok_or_else(|| "create-image requires an image path".to_owned())?;
+            let size_bytes = args
+                .next()
+                .ok_or_else(|| "create-image requires a size in bytes".to_owned())?
+                .parse::<u64>()
+                .map_err(|_| "image size must be a positive integer".to_owned())?;
+            if size_bytes == 0 {
+                return Err("image size must be greater than zero".to_owned());
+            }
+            let logical_block_size = parse_block_size(args.next())?;
+            if size_bytes % u64::from(logical_block_size) != 0 {
+                return Err("image size must be aligned to the logical block size".to_owned());
+            }
+            if args.next().is_some() {
+                return Err("too many arguments for create-image".to_owned());
+            }
+            Ok(Command::CreateImage {
+                path: PathBuf::from(path),
+                size_bytes,
+                logical_block_size,
+            })
+        }
         other => Err(format!("unknown command: {other}")),
     }
+}
+
+fn parse_block_size(value: Option<String>) -> Result<u32, String> {
+    let logical_block_size = match value {
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| "logical block size must be a positive integer".to_owned())?,
+        None => 512,
+    };
+    if logical_block_size == 0 {
+        return Err("logical block size must be greater than zero".to_owned());
+    }
+    Ok(logical_block_size)
+}
+
+fn create_image(path: &std::path::Path, size_bytes: u64) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| format!("could not create {}: {error}", path.display()))?;
+
+    let result = file
+        .set_len(size_bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| format!("could not initialize {}: {error}", path.display()));
+    drop(file);
+
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+
+    Ok(())
 }
 
 fn run(command: Command) -> Result<(), String> {
@@ -101,6 +160,18 @@ fn run(command: Command) -> Result<(), String> {
                 geometry.logical_block_size_bytes()
             );
             println!("Logical blocks: {}", geometry.capacity_blocks());
+            Ok(())
+        }
+        Command::CreateImage {
+            path,
+            size_bytes,
+            logical_block_size,
+        } => {
+            create_image(&path, size_bytes)?;
+            println!("Created image: {}", path.display());
+            println!("Capacity: {size_bytes} bytes");
+            println!("Logical block size: {logical_block_size} bytes");
+            println!("Existing files are never overwritten.");
             Ok(())
         }
     }
@@ -156,6 +227,47 @@ mod tests {
                 logical_block_size: 4096,
             })
         );
+    }
+
+    #[test]
+    fn parses_new_image_creation() {
+        assert_eq!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "create-image",
+                "new.img",
+                "1048576",
+                "4096"
+            ])),
+            Ok(Command::CreateImage {
+                path: PathBuf::from("new.img"),
+                size_bytes: 1_048_576,
+                logical_block_size: 4096,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_zero_image_size() {
+        assert!(parse_args(args(&[
+            "rustdisk-server",
+            "create-image",
+            "new.img",
+            "0"
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_image_size_not_aligned_to_block_size() {
+        assert!(parse_args(args(&[
+            "rustdisk-server",
+            "create-image",
+            "new.img",
+            "513",
+            "512"
+        ]))
+        .is_err());
     }
 
     #[test]
