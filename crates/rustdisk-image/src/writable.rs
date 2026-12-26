@@ -234,15 +234,12 @@ mod tests {
     #[test]
     fn rejects_empty_write_without_creating_a_transaction() {
         let files = TempFiles::create();
-        let image =
-            JournaledRawImage::open(&files.image, &files.journal).expect("open image");
+        let image = JournaledRawImage::open(&files.image, &files.journal).expect("open image");
 
         assert!(matches!(
             image.write_bytes(0, &[]),
             Err(TransactionError::InvalidRecordShape)
         ));
-        assert!(fs::read(&files.journal)
-            .expect("read journal")
-            .is_empty());
+        assert!(fs::read(&files.journal).expect("read journal").is_empty());
     }
 }
