@@ -96,7 +96,10 @@ fn run(command: Command) -> Result<(), String> {
             println!("Image: {}", path.display());
             println!("Access: read-only");
             println!("Capacity: {} bytes", geometry.capacity_bytes());
-            println!("Logical block size: {} bytes", geometry.logical_block_size_bytes());
+            println!(
+                "Logical block size: {} bytes",
+                geometry.logical_block_size_bytes()
+            );
             println!("Logical blocks: {}", geometry.capacity_blocks());
             Ok(())
         }
@@ -142,7 +145,12 @@ mod tests {
     #[test]
     fn accepts_an_explicit_logical_block_size() {
         assert_eq!(
-            parse_args(args(&["rustdisk-server", "inspect-image", "disk.img", "4096"])),
+            parse_args(args(&[
+                "rustdisk-server",
+                "inspect-image",
+                "disk.img",
+                "4096"
+            ])),
             Ok(Command::InspectImage {
                 path: PathBuf::from("disk.img"),
                 logical_block_size: 4096,
@@ -152,24 +160,20 @@ mod tests {
 
     #[test]
     fn rejects_zero_block_size() {
-        assert!(parse_args(args(&[
-            "rustdisk-server",
-            "inspect-image",
-            "disk.img",
-            "0"
-        ]))
-        .is_err());
+        assert!(parse_args(args(&["rustdisk-server", "inspect-image", "disk.img", "0"])).is_err());
     }
 
     #[test]
     fn rejects_extra_arguments() {
-        assert!(parse_args(args(&[
-            "rustdisk-server",
-            "inspect-image",
-            "disk.img",
-            "512",
-            "extra"
-        ]))
-        .is_err());
+        assert!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "inspect-image",
+                "disk.img",
+                "512",
+                "extra"
+            ]))
+            .is_err()
+        );
     }
 }
