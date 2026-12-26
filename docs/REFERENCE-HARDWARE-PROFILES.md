@@ -1,8 +1,8 @@
 # RustDisk Reference Hardware Profiles
 
-**Version:** 0.1  
-**Reference snapshot:** 2026-12-26  
-**Source:** Public CCBoot Cloud Wiki.  
+**Version:** 0.1
+**Reference snapshot:** 2026-12-26
+**Source:** Public CCBoot Cloud Wiki.
 **Status:** Competitive reference only. These are not RustDisk-certified minimums or final purchasing recommendations.
 
 ## 1. Purpose
