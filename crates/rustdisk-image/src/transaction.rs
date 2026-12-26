@@ -655,7 +655,8 @@ mod tests {
 
     #[test]
     fn file_transaction_journal_rejects_a_second_process_owner() {
-        use super::{FileTransactionJournal, TransactionError};
+        use super::FileTransactionJournal;
+        use std::process::Command;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -667,16 +668,37 @@ mod tests {
             let (_first, recovered) =
                 FileTransactionJournal::open(&path).expect("open first journal owner");
             assert!(recovered.is_empty());
-            assert!(matches!(
-                FileTransactionJournal::open(&path),
-                Err(TransactionError::Locked)
-            ));
+
+            let output = Command::new(std::env::current_exe().expect("test executable path"))
+                .arg("--exact")
+                .arg("transaction::tests::file_transaction_journal_child_observes_exclusive_lock")
+                .arg("--nocapture")
+                .env("RUSTDISK_TEST_LOCK_PATH", &path)
+                .output()
+                .expect("run lock contender in a separate process");
+            assert!(
+                output.status.success(),
+                "child process failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         let (_after_release, recovered) =
             FileTransactionJournal::open(&path).expect("lock released after drop");
         assert!(recovered.is_empty());
         drop(_after_release);
         std::fs::remove_file(path).expect("remove journal");
+    }
+
+    #[test]
+    fn file_transaction_journal_child_observes_exclusive_lock() {
+        use super::{FileTransactionJournal, TransactionError};
+        let Ok(path) = std::env::var("RUSTDISK_TEST_LOCK_PATH") else {
+            return;
+        };
+        assert!(matches!(
+            FileTransactionJournal::open(path),
+            Err(TransactionError::Locked)
+        ));
     }
 
     #[test]
