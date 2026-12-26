@@ -141,10 +141,7 @@ impl LoginSession {
     /// CHAP login is independent of the unauthenticated-loopback opt-in. The
     /// current TCP listener still enforces loopback-only peer addresses until
     /// network ACLs and the complete service security boundary are implemented.
-    pub fn new_with_chap(
-        policy: LoginPolicy,
-        config: ChapAuthConfig,
-    ) -> Result<Self, LoginError> {
+    pub fn new_with_chap(policy: LoginPolicy, config: ChapAuthConfig) -> Result<Self, LoginError> {
         if config.target_name() != policy.target_name {
             return Err(LoginError::TargetNameMismatch);
         }
@@ -157,10 +154,7 @@ impl LoginSession {
         )
     }
 
-    fn build(
-        policy: LoginPolicy,
-        authentication: LoginAuthentication,
-    ) -> Result<Self, LoginError> {
+    fn build(policy: LoginPolicy, authentication: LoginAuthentication) -> Result<Self, LoginError> {
         if policy.target_name.is_empty() {
             return Err(LoginError::MissingKey("TargetName"));
         }
@@ -389,11 +383,9 @@ impl LoginSession {
                     if chap_name != initiator_name {
                         return Err(LoginError::ChapAuthenticationFailed);
                     }
-                    let received_response = decode_binary_value(
-                        required(parameters, "CHAP_R")?,
-                        CHAP_RESPONSE_BYTES,
-                    )
-                    .map_err(|_| LoginError::ChapAuthenticationFailed)?;
+                    let received_response =
+                        decode_binary_value(required(parameters, "CHAP_R")?, CHAP_RESPONSE_BYTES)
+                            .map_err(|_| LoginError::ChapAuthenticationFailed)?;
                     let received_response: [u8; CHAP_RESPONSE_BYTES] = received_response
                         .try_into()
                         .map_err(|_| LoginError::ChapAuthenticationFailed)?;
@@ -433,11 +425,8 @@ impl LoginSession {
                         let target_challenge: [u8; CHAP_RESPONSE_BYTES] = target_challenge
                             .try_into()
                             .map_err(|_| LoginError::ChapAuthenticationFailed)?;
-                        let target_response = chap_md5_response(
-                            target_identifier,
-                            target_secret,
-                            &target_challenge,
-                        );
+                        let target_response =
+                            chap_md5_response(target_identifier, target_secret, &target_challenge);
                         response.insert("CHAP_N".to_owned(), config.target_name().to_owned());
                         response.insert("CHAP_R".to_owned(), encode_binary_value(&target_response));
                     }
