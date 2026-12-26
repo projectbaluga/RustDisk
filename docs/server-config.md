@@ -31,11 +31,22 @@ logical_block_size_bytes = 512
 overlay_mode = disposable
 ```
 
-Start the service:
+Validate the configuration and base-image geometry before starting:
+
+```text
+rustdisk-server validate-config rustdisk-server.conf
+```
+
+Then start the service:
 
 ```text
 rustdisk-server serve-loopback-config rustdisk-server.conf
 ```
+
+Validation checks path conflicts, existing base images, logical-block geometry,
+existing persistent overlay sizes, and stale files for disposable clients. It
+does not replay journals or mutate storage; journal validation and recovery
+occur when a client target is opened.
 
 Relative image, overlay, and journal paths are resolved against the directory
 containing the configuration file. The parent directories must already exist.
