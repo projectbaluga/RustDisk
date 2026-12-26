@@ -11,7 +11,10 @@ rustdisk-image = { path = "../rustdisk-image" }
 getrandom = "=0.4.4"
 md5 = "=0.8.1"
 subtle = "=2.6.1"
-zeroize = { version = "=1.8.2", default-features = false }
+zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
 
 [lints]
 workspace = true
