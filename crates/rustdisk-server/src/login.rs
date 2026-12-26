@@ -173,7 +173,8 @@ impl LoginSession {
                 .try_into()
                 .map_err(|_| LoginError::SequenceOverflow)?,
         );
-        let next_cmd_sn = cmd_sn.checked_add(1).ok_or(LoginError::SequenceOverflow)?;
+        // CmdSN is a 32-bit serial number and wraps from MAX to zero.
+        let next_cmd_sn = cmd_sn.wrapping_add(1);
 
         let parameters = parse_text_segment(request.data_segment())?;
         let response_parameters = match self.stage {
@@ -515,18 +516,17 @@ mod tests {
     }
 
     #[test]
-    fn command_sequence_overflow_does_not_mutate_login_state() {
+    fn command_sequence_wraps_after_u32_max() {
         let mut session = session();
         let text = security_text("iqn.2026-01.local.rustdisk:target0", "None");
         let mut request = request(0, 1, true, &text);
         request.header_mut()[24..28].copy_from_slice(&u32::MAX.to_be_bytes());
 
-        assert_eq!(
-            session.handle_login_request(&request),
-            Err(LoginError::SequenceOverflow)
-        );
-        assert_eq!(session.stage(), LoginStage::Security);
-        assert_eq!(session.initiator_name(), None);
+        session
+            .handle_login_request(&request)
+            .expect("login CmdSN wraps");
+        assert_eq!(session.stage(), LoginStage::Operational);
+        assert_eq!(session.initiator_name(), Some("iqn.1991-05.com.example:client0"));
         assert_eq!(session.next_cmd_sn(), 0);
     }
 
