@@ -18,6 +18,7 @@ const READ_BUFFER_BYTES: usize = 16 * 1024;
 const MAX_FIRST_BURST_LENGTH: usize = 64 * 1024;
 const MAX_BURST_LENGTH: usize = 256 * 1024;
 const MAX_CONCURRENT_SESSIONS: usize = 32;
+const MAX_ZERO_LENGTH_DATA_OUT_PDUS_PER_BURST: usize = 1024;
 
 /// Loopback-only iSCSI TCP listener.
 pub struct LoopbackIscsiListener {
@@ -380,19 +381,13 @@ impl IncomingPduBuffer {
 
             let mut burst_received = 0_usize;
             let mut data_sn = 0_u32;
+            let mut zero_length_pdus = 0_usize;
             while burst_received < burst_length {
                 let data_out = self
                     .read_next(stream)?
                     .ok_or(IscsiTcpError::UnexpectedEndOfDataOut)?;
+                validate_data_out_pdu(&data_out, command, transfer_tag)?;
                 let header = data_out.header();
-                if header[0] & 0x3F != 0x05
-                    || header[1] & 0x7F != 0
-                    || header[8..16] != command.header()[8..16]
-                    || header[16..20] != command.header()[16..20]
-                    || header[20..24] != transfer_tag.to_be_bytes()
-                {
-                    return Err(IscsiTcpError::InvalidDataOut);
-                }
 
                 let exp_stat_sn = u32::from_be_bytes(
                     header[28..32]
@@ -435,8 +430,14 @@ impl IncomingPduBuffer {
 
                 let segment_length = data_out.data_segment().len();
                 let remaining = burst_length - burst_received;
-                if segment_length == 0 || segment_length > remaining {
+                if segment_length > remaining {
                     return Err(IscsiTcpError::InvalidDataOut);
+                }
+                if segment_length == 0 {
+                    zero_length_pdus += 1;
+                    if zero_length_pdus > MAX_ZERO_LENGTH_DATA_OUT_PDUS_PER_BURST {
+                        return Err(IscsiTcpError::InvalidDataOut);
+                    }
                 }
                 burst_received += segment_length;
                 let final_segment = header[1] & 0x80 != 0;
@@ -678,6 +679,28 @@ fn serial_number_is_after(candidate: u32, reference: u32) -> bool {
     (candidate.wrapping_sub(reference) as i32) > 0
 }
 
+fn validate_data_out_pdu(
+    data_out: &IscsiPdu,
+    command: &IscsiPdu,
+    transfer_tag: u32,
+) -> Result<(), IscsiTcpError> {
+    let header = data_out.header();
+    if header[0] & 0xC0 != 0
+        || header[0] & 0x3F != 0x05
+        || header[1] & 0x7F != 0
+        || !data_out.additional_header().is_empty()
+        || header[8..16] != command.header()[8..16]
+        || header[16..20] != command.header()[16..20]
+        || header[20..24] != transfer_tag.to_be_bytes()
+        || header[24..28].iter().any(|byte| *byte != 0)
+        || header[32..36].iter().any(|byte| *byte != 0)
+        || header[44..48].iter().any(|byte| *byte != 0)
+    {
+        return Err(IscsiTcpError::InvalidDataOut);
+    }
+    Ok(())
+}
+
 fn make_empty_text_response(request: &IscsiPdu, stat_sn: u32, next_cmd_sn: u32) -> IscsiPdu {
     let mut response = IscsiPdu::new(0x24); // Text Response.
     response.header_mut()[1] = 0x80;
@@ -887,6 +910,73 @@ mod tests {
         pdu.header_mut()[24..28].copy_from_slice(&10_u32.to_be_bytes());
         pdu.set_data_segment(text.as_bytes().to_vec());
         pdu
+    }
+
+    #[test]
+    fn data_out_header_validation_rejects_reserved_fields_and_unexpected_ahs() {
+        let mut command = IscsiPdu::new(0x01);
+        command.header_mut()[16..20].copy_from_slice(&7_u32.to_be_bytes());
+        let mut data_out = IscsiPdu::new(0x05);
+        data_out.header_mut()[16..20].copy_from_slice(&7_u32.to_be_bytes());
+        data_out.header_mut()[20..24].copy_from_slice(&9_u32.to_be_bytes());
+
+        assert!(super::validate_data_out_pdu(&data_out, &command, 9).is_ok());
+
+        data_out.header_mut()[24] = 1;
+        assert!(matches!(
+            super::validate_data_out_pdu(&data_out, &command, 9),
+            Err(super::IscsiTcpError::InvalidDataOut)
+        ));
+        data_out.header_mut()[24] = 0;
+
+        data_out.header_mut()[32] = 1;
+        assert!(matches!(
+            super::validate_data_out_pdu(&data_out, &command, 9),
+            Err(super::IscsiTcpError::InvalidDataOut)
+        ));
+        data_out.header_mut()[32] = 0;
+
+        data_out.header_mut()[44] = 1;
+        assert!(matches!(
+            super::validate_data_out_pdu(&data_out, &command, 9),
+            Err(super::IscsiTcpError::InvalidDataOut)
+        ));
+        data_out.header_mut()[44] = 0;
+
+        data_out.set_additional_header(vec![0; 4]);
+        assert!(matches!(
+            super::validate_data_out_pdu(&data_out, &command, 9),
+            Err(super::IscsiTcpError::InvalidDataOut)
+        ));
+    }
+
+    #[test]
+    fn data_out_header_validation_rejects_wrong_opcode_flags_and_transfer_tag() {
+        let mut command = IscsiPdu::new(0x01);
+        command.header_mut()[16..20].copy_from_slice(&7_u32.to_be_bytes());
+        let mut data_out = IscsiPdu::new(0x05);
+        data_out.header_mut()[16..20].copy_from_slice(&7_u32.to_be_bytes());
+        data_out.header_mut()[20..24].copy_from_slice(&9_u32.to_be_bytes());
+
+        data_out.header_mut()[0] |= 0x80;
+        assert!(matches!(
+            super::validate_data_out_pdu(&data_out, &command, 9),
+            Err(super::IscsiTcpError::InvalidDataOut)
+        ));
+        data_out.header_mut()[0] = 0x05;
+
+        data_out.header_mut()[1] = 0x01;
+        assert!(matches!(
+            super::validate_data_out_pdu(&data_out, &command, 9),
+            Err(super::IscsiTcpError::InvalidDataOut)
+        ));
+        data_out.header_mut()[1] = 0;
+
+        data_out.header_mut()[20..24].copy_from_slice(&10_u32.to_be_bytes());
+        assert!(matches!(
+            super::validate_data_out_pdu(&data_out, &command, 9),
+            Err(super::IscsiTcpError::InvalidDataOut)
+        ));
     }
 
     #[test]
@@ -1126,8 +1216,19 @@ mod tests {
                 desired_length as u32
             );
 
+            // A zero-length Data-Out PDU is legal and still consumes a DataSN.
+            let mut empty_data_out = IscsiPdu::new(0x05);
+            empty_data_out.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
+            empty_data_out.header_mut()[20..24].copy_from_slice(&transfer_tag.to_be_bytes());
+            empty_data_out.header_mut()[28..32].copy_from_slice(&1_u32.to_be_bytes());
+            empty_data_out.header_mut()[36..40].copy_from_slice(&0_u32.to_be_bytes());
+            empty_data_out.header_mut()[40..44].copy_from_slice(&buffer_offset.to_be_bytes());
+            client
+                .write_all(&empty_data_out.encode().expect("encode empty Data-Out"))
+                .expect("send empty Data-Out");
+
             let mut sent = 0_usize;
-            let mut data_sn = 0_u32;
+            let mut data_sn = 1_u32;
             while sent < desired_length {
                 let segment_length = (desired_length - sent).min(64 * 1024);
                 let final_segment = sent + segment_length == desired_length;
