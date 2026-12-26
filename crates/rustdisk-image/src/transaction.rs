@@ -86,6 +86,11 @@ pub struct TransactionWrite {
 pub struct TransactionScan {
     pub committed: Vec<CommittedTransaction>,
     pub pending_transaction_id: Option<u128>,
+    /// Byte offset where the uncommitted transaction begins, if one is open.
+    ///
+    /// Recovery must discard this transaction as a whole, not merely its
+    /// incomplete final record, before appending new transactions.
+    pub pending_start_bytes: Option<usize>,
     pub valid_bytes: usize,
     pub incomplete_tail: bool,
 }
@@ -132,6 +137,7 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
     let mut expected_sequence = 1_u64;
     let mut committed = Vec::new();
     let mut pending: Option<(u128, Vec<TransactionWrite>, Vec<u8>)> = None;
+    let mut pending_start_bytes = None;
     let mut incomplete_tail = false;
 
     while cursor < bytes.len() {
@@ -188,6 +194,7 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
                     return Err(TransactionError::NestedTransaction);
                 }
                 pending = Some((transaction_id, Vec::new(), Vec::new()));
+                pending_start_bytes = Some(cursor);
             }
             TransactionRecordKind::Write => {
                 if payload.is_empty() {
@@ -230,6 +237,7 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
                     transaction_id,
                     writes,
                 });
+                pending_start_bytes = None;
             }
         }
 
@@ -242,6 +250,7 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
     Ok(TransactionScan {
         committed,
         pending_transaction_id: pending.map(|(id, _, _)| id),
+        pending_start_bytes,
         valid_bytes: cursor,
         incomplete_tail,
     })
@@ -360,6 +369,7 @@ mod tests {
         let scan = scan_transactions(&bytes).expect("scan pending transaction");
         assert!(scan.committed.is_empty());
         assert_eq!(scan.pending_transaction_id, Some(42));
+        assert_eq!(scan.pending_start_bytes, Some(0));
         assert!(!scan.incomplete_tail);
     }
 
@@ -391,6 +401,7 @@ mod tests {
         bytes.extend_from_slice(&write[..20]);
         let scan = scan_transactions(&bytes).expect("scan torn tail");
         assert_eq!(scan.pending_transaction_id, Some(42));
+        assert_eq!(scan.pending_start_bytes, Some(0));
         assert!(scan.incomplete_tail);
     }
 }

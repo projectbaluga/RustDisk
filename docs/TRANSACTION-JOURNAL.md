@@ -32,7 +32,7 @@ The frame checksum covers header bytes 0–47 followed by the complete payload. 
 
 The transaction digest is CRC-32C over the concatenation of each write's byte offset (u64), payload length (u32), and payload bytes, in record order. The frame checksum independently protects each record. Only a transaction with a matching commit summary is returned as committed by the scanner.
 
-Transactions cannot interleave. Global record sequence numbers are contiguous across all transaction records. Transaction identifiers must be nonzero. A fully framed transaction without a commit marker remains pending and is not eligible for replay. A partial final record is reported as an incomplete tail. Corruption in any complete record is an error and must not be silently truncated.
+Transactions cannot interleave. Global record sequence numbers are contiguous across all transaction records. Transaction identifiers must be nonzero. A fully framed transaction without a commit marker remains pending and is not eligible for replay. The scanner reports the byte offset of that transaction's Begin record so recovery can discard the entire uncommitted transaction before accepting later appends. This is distinct from the valid-byte boundary: the latter includes fully framed records belonging to the pending transaction. A partial final record is reported as an incomplete tail. Corruption in any complete record is an error and must not be silently truncated.
 
 ## Recovery contract to implement next
 
