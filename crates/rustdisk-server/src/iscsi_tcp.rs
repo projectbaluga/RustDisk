@@ -88,8 +88,13 @@ pub fn serve_connection(
                     if !login.is_full_feature() {
                         return Err(IscsiTcpError::NotLoggedIn);
                     }
-                    let responses =
-                        handle_scsi_command(&mut target, &pdu, &mut stat_sn, &mut expected_cmd_sn)?;
+                    let responses = handle_scsi_command(
+                        &mut target,
+                        &pdu,
+                        &mut stat_sn,
+                        &mut expected_cmd_sn,
+                        login.initiator_max_recv_data_segment_length() as usize,
+                    )?;
                     for response in responses {
                         stream.write_all(&response.encode()?)?;
                     }
@@ -134,6 +139,7 @@ fn handle_scsi_command(
     request: &IscsiPdu,
     stat_sn: &mut u32,
     expected_cmd_sn: &mut u32,
+    max_data_segment_length: usize,
 ) -> Result<Vec<IscsiPdu>, IscsiTcpError> {
     let header = request.header();
     if header[0] & 0x40 != 0 || header[1] & 0x80 == 0 {
@@ -229,7 +235,7 @@ fn handle_scsi_command(
     let mut offset = 0_usize;
     let mut data_sn = 0_u32;
     while offset < data.len() {
-        let end = (offset + MAX_DATA_SEGMENT_LENGTH).min(data.len());
+        let end = (offset + max_data_segment_length.min(MAX_DATA_SEGMENT_LENGTH)).min(data.len());
         let final_segment = end == data.len();
         let mut pdu = IscsiPdu::new(0x25); // Data-In.
         pdu.header_mut()[1] = if final_segment {
