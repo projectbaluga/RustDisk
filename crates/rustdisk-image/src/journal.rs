@@ -285,8 +285,10 @@ impl FileJournal {
         if state.poisoned {
             return Err(JournalError::Poisoned);
         }
+        let sequence = state.next_sequence;
+        let following_sequence = sequence.checked_add(1).ok_or(JournalError::LengthOverflow)?;
         let record = JournalRecord {
-            sequence: state.next_sequence,
+            sequence,
             byte_offset,
             payload: payload.to_vec(),
         };
@@ -309,8 +311,7 @@ impl FileJournal {
             state.poisoned = true;
             return Err(error);
         }
-        let sequence = state.next_sequence;
-        state.next_sequence = sequence.checked_add(1).ok_or(JournalError::LengthOverflow)?;
+        state.next_sequence = following_sequence;
         Ok(sequence)
     }
 }
@@ -506,7 +507,7 @@ mod tests {
         let workers: Vec<_> = (0..8_u64)
             .map(|index| {
                 let journal = std::sync::Arc::clone(&journal);
-                std::thread::spawn(move || journal.append(index * 512, &[index as u8; 32]).expect("concurrent append"))
+                std::thread::spawn(move || journal.append(index * 512, &[u8::try_from(index).expect("worker index"); 32]).expect("concurrent append"))
             })
             .collect();
         let mut sequences: Vec<_> = workers.into_iter().map(|worker| worker.join().expect("worker")).collect();
