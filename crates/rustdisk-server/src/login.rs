@@ -692,9 +692,7 @@ mod tests {
         result
     }
 
-    fn chap_session(
-        require_mutual: bool,
-    ) -> (LoginSession, ChapSecret, Option<ChapSecret>) {
+    fn chap_session(require_mutual: bool) -> (LoginSession, ChapSecret, Option<ChapSecret>) {
         let initiator_name = "iqn.1991-05.com.example:client0";
         let target_name = "iqn.2026-01.local.rustdisk:target0";
         let initiator_secret =
@@ -747,10 +745,7 @@ mod tests {
             .expect("decimal CHAP identifier");
         let challenge = decode_binary_value(parameters.get("CHAP_C").expect("CHAP challenge"), 16)
             .expect("valid challenge");
-        (
-            identifier,
-            challenge.try_into().expect("16-byte challenge"),
-        )
+        (identifier, challenge.try_into().expect("16-byte challenge"))
     }
 
     #[test]
@@ -937,7 +932,9 @@ mod tests {
         assert_eq!(session.stage(), LoginStage::Security);
         assert_eq!(method_response.header()[1] & 0x80, 0);
         assert_eq!(
-            response_parameters(&method_response).get("AuthMethod").map(String::as_str),
+            response_parameters(&method_response)
+                .get("AuthMethod")
+                .map(String::as_str),
             Some("CHAP")
         );
 
@@ -963,11 +960,9 @@ mod tests {
             parameters.get("CHAP_N").map(String::as_str),
             Some("iqn.2026-01.local.rustdisk:target0")
         );
-        let target_response = decode_binary_value(
-            parameters.get("CHAP_R").expect("target CHAP response"),
-            16,
-        )
-        .expect("valid target response");
+        let target_response =
+            decode_binary_value(parameters.get("CHAP_R").expect("target CHAP response"), 16)
+                .expect("valid target response");
         let target_response: [u8; 16] = target_response.try_into().expect("response size");
         assert!(verify_chap_response(
             mutual_identifier,
@@ -982,7 +977,12 @@ mod tests {
         let (mut session, initiator_secret, target_secret) = chap_session(false);
         assert!(target_secret.is_none());
         let method_response = chap_start(&mut session);
-        assert_eq!(response_parameters(&method_response).get("AuthMethod").unwrap(), "CHAP");
+        assert_eq!(
+            response_parameters(&method_response)
+                .get("AuthMethod")
+                .unwrap(),
+            "CHAP"
+        );
         let (identifier, challenge) = chap_target_challenge(&mut session);
         let response = chap_md5_response(identifier, &initiator_secret, &challenge);
         let text = format!(
