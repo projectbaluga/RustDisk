@@ -56,12 +56,13 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
 | Dependency/license audit and compatibility matrix | Drafted |
 | Minimal Rust workspace | Created |
-| Server CLI help/version, raw-image inspection, and aligned image creation | Implemented; CI pending |
+| Server CLI help/version, raw-image inspection, and aligned image creation | Implemented; Windows and Ubuntu CI passed |
 | Scaffold CI (Windows and Ubuntu) | Passed |
 | Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
-| iSCSI target | Not implemented |
-| Journal-backed writable raw-image API | Implemented; CI validation pending |
+| iSCSI target transport and sessions | Not implemented |
+| SCSI command processor | Initial subset implemented: TEST UNIT READY, standard INQUIRY, READ CAPACITY(10), READ(10), WRITE(10), SYNCHRONIZE CACHE(10); Windows and Ubuntu CI passed |
+| Journal-backed writable raw-image API | Implemented; Windows and Ubuntu CI passed |
 | Per-client copy-on-write overlay | Implemented prototype: immutable base reads, independent overlay+journal, persistent/disposable modes; Windows and Ubuntu CI passed |
 | Windows network boot | Not proven |
 | Dashboard/API | Not implemented |
