@@ -303,6 +303,9 @@ fn storage_error(error: CowDiskError) -> ScsiResponse {
         | CowDiskError::Io(_)
         | CowDiskError::GeometryMismatch
         | CowDiskError::DisposablePathExists => ScsiResponse::check_condition(0x03, 0x11, 0x00),
+        // The live disk is blocked until its journal is replayed by reopening
+        // the target. Report the logical unit as not ready to SCSI initiators.
+        CowDiskError::Poisoned => ScsiResponse::check_condition(0x02, 0x04, 0x02),
     }
 }
 
