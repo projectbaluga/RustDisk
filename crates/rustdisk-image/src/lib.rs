@@ -6,6 +6,7 @@
 //! in-memory record framing and scanning only; it does not perform durable I/O.
 
 pub mod journal;
+pub mod transaction;
 
 use std::error::Error;
 use std::fmt;
