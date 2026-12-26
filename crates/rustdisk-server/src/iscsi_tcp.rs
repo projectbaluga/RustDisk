@@ -509,6 +509,24 @@ mod tests {
 
     const MAX_DATA_SEGMENT_LENGTH_FOR_TEST: usize = 256 * 1024;
 
+    fn read_pdus(stream: &mut TcpStream, expected: usize) -> Vec<IscsiPdu> {
+        let mut decoder =
+            IscsiStreamDecoder::new(MAX_DATA_SEGMENT_LENGTH_FOR_TEST).expect("create test decoder");
+        let mut buffer = [0_u8; 4096];
+        let mut pdus = Vec::with_capacity(expected);
+        while pdus.len() < expected {
+            let count = stream.read(&mut buffer).expect("read response segments");
+            assert_ne!(count, 0);
+            pdus.extend(
+                decoder
+                    .push(&buffer[..count])
+                    .expect("decode response segments"),
+            );
+        }
+        assert_eq!(pdus.len(), expected);
+        pdus
+    }
+
     fn login_request(stage: u8, next_stage: u8, text: &str) -> IscsiPdu {
         let mut pdu = IscsiPdu::new(0x03);
         pdu.header_mut()[1] = 0x80 | (stage << 2) | next_stage;
@@ -618,13 +636,13 @@ mod tests {
         client
             .write_all(&multi_segment_read.encode().expect("encode multi-segment read"))
             .expect("send multi-segment read");
-        for data_sn in 0_u32..8 {
-            let segment = read_pdu(&mut client);
+        let segments = read_pdus(&mut client, 8);
+        for (data_sn, segment) in segments.iter().enumerate() {
             assert_eq!(segment.header()[0], 0x25);
             assert_eq!(segment.data_segment().len(), 512);
             assert_eq!(
                 u32::from_be_bytes(segment.header()[36..40].try_into().expect("DataSN")),
-                data_sn
+                data_sn as u32
             );
             assert_eq!(segment.header()[1] & 0x80 != 0, data_sn == 7);
         }
