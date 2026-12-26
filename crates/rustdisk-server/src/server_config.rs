@@ -515,7 +515,7 @@ overlay_mode = disposable
     fn parses_chap_authentication_and_mutual_requirement() {
         let source = SAMPLE.replace(
             "max_recv_data_segment_length = 65536",
-            "max_recv_data_segment_length = 65536\\nauthentication = chap\\nrequire_mutual_chap = yes",
+            "max_recv_data_segment_length = 65536\nauthentication = chap\nrequire_mutual_chap = yes",
         );
         let config = ServerConfig::parse(&source).expect("parse CHAP config");
         assert_eq!(config.authentication, AuthenticationMode::Chap);
@@ -524,13 +524,13 @@ overlay_mode = disposable
 
     #[test]
     fn rejects_mutual_chap_when_authentication_is_disabled() {
-        let source = SAMPLE.replace("port = 3260", "port = 3260\\nrequire_mutual_chap = yes");
+        let source = SAMPLE.replace("port = 3260", "port = 3260\nrequire_mutual_chap = yes");
         assert!(ServerConfig::parse(&source).is_err());
     }
 
     #[test]
     fn rejects_unknown_authentication_mode() {
-        let source = SAMPLE.replace("port = 3260", "port = 3260\\nauthentication = password");
+        let source = SAMPLE.replace("port = 3260", "port = 3260\nauthentication = password");
         assert!(ServerConfig::parse(&source).is_err());
     }
 
@@ -538,7 +538,7 @@ overlay_mode = disposable
     fn rejects_invalid_mutual_chap_setting() {
         let source = SAMPLE.replace(
             "max_recv_data_segment_length = 65536",
-            "max_recv_data_segment_length = 65536\\nauthentication = chap\\nrequire_mutual_chap = maybe",
+            "max_recv_data_segment_length = 65536\nauthentication = chap\nrequire_mutual_chap = maybe",
         );
         assert!(ServerConfig::parse(&source).is_err());
     }
