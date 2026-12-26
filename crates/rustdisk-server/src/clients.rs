@@ -95,11 +95,14 @@ impl ClientTargetRegistry {
             let overlay = normalized_path(&config.overlay_path).map_err(ClientRegistryError::Io)?;
             let journal = normalized_path(&config.journal_path).map_err(ClientRegistryError::Io)?;
 
-            if base == overlay
-                || base == journal
-                || overlay == journal
-                || !mutable_paths.insert(overlay.clone())
-                || !mutable_paths.insert(journal.clone())
+            let base_key = storage_path_key(&base);
+            let overlay_key = storage_path_key(&overlay);
+            let journal_key = storage_path_key(&journal);
+            if base_key == overlay_key
+                || base_key == journal_key
+                || overlay_key == journal_key
+                || !mutable_paths.insert(overlay_key)
+                || !mutable_paths.insert(journal_key)
             {
                 return Err(ClientRegistryError::StoragePathConflict);
             }
@@ -113,7 +116,7 @@ impl ClientTargetRegistry {
             config.base_image_path = base.clone();
             config.overlay_path = overlay;
             config.journal_path = journal;
-            base_paths.push(base);
+            base_paths.push(base_key);
             clients.insert(config.initiator_name.clone(), config);
         }
 
@@ -160,6 +163,17 @@ impl ClientTargetRegistry {
         .map_err(ClientRegistryError::Disk)?;
 
         Ok(ScsiTarget::new(disk))
+    }
+}
+
+fn storage_path_key(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
     }
 }
 
@@ -330,6 +344,31 @@ mod tests {
         assert!(matches!(
             registry.open_target("iqn.rustdisk:unknown"),
             Err(ClientRegistryError::UnknownInitiator(_))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detects_case_insensitive_storage_path_aliases_on_windows() {
+        let files = Files::new();
+        let alternate_overlay =
+            PathBuf::from(files.overlay_a.to_string_lossy().to_uppercase());
+        let registry = ClientTargetRegistry::new([
+            files.config(
+                "iqn.rustdisk:client-a",
+                files.overlay_a.clone(),
+                files.journal_a.clone(),
+            ),
+            files.config(
+                "iqn.rustdisk:client-b",
+                alternate_overlay,
+                files.journal_b.clone(),
+            ),
+        ]);
+
+        assert!(matches!(
+            registry,
+            Err(ClientRegistryError::StoragePathConflict)
         ));
     }
 
