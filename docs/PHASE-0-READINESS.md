@@ -20,6 +20,7 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 | Boot feasibility | Physical Windows boot PoC plan | Draft committed |
 | Dependency risk | Dependency/license audit | Initial candidate review |
 | OS/hardware scope | Compatibility matrix | Proposed matrix |
+| Hardware sizing baseline | CCBoot reference hardware profiles | Captured from public CCBoot wiki |
 | Quality assurance | Test strategy | Draft committed |
 | Architecture governance | ADRs | Initial decisions committed |
 | Build foundation | Minimal Cargo workspace | Created |
@@ -64,13 +65,14 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 - [x] Physical Windows boot PoC plan drafted.
 - [x] Dependency/license candidate audit drafted.
 - [x] Compatibility matrix drafted.
+- [x] CCBoot server/client/network/storage hardware references captured for planning and lab profiles.
 - [x] Initial ADRs committed.
 - [x] Minimal Cargo workspace created.
 - [x] Rust CI passes on Windows and Ubuntu (formatting, tests, Clippy).
 - [x] Documentation CI passes (whitespace and relative-link checks).
 - [ ] Project license approved and added.
 - [ ] Candidate iSCSI implementation passes a real Windows build and protocol review.
-- [ ] First physical server/client/NIC inventory recorded.
+- [ ] First physical server/client/NIC inventory recorded against the CCBoot-derived reference profile.
 - [ ] Physical Windows boot PoC produces a GO, CONDITIONAL GO, or NO-GO report.
 
 Phase 0 is **partially complete**, not closed. Do not proceed to broad production implementation while the final four gates remain unresolved.
@@ -84,8 +86,8 @@ These successful runs validate the repository scaffold only. They do not validat
 
 ## 7. Immediate next actions
 
-1. Record available server/client hardware and isolate the PXE test network.
+1. Use docs/REFERENCE-HARDWARE-PROFILES.md as the default server, client, storage, and network sizing reference; record only deviations from that baseline.
 2. Audit candidate iSCSI implementations for exact license, Windows build, protocol coverage, and maintenance.
 3. Decide the RustDisk project license before accepting outside contributions or distributing binaries.
-4. Run the physical boot experiment with a disposable target.
+4. Run the physical boot experiment with a disposable target using the selected reference test profile.
 5. Update ADRs and compatibility matrix with actual evidence.
