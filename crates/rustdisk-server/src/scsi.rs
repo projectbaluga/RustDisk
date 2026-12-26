@@ -498,6 +498,37 @@ mod tests {
     }
 
     #[test]
+    fn poisoned_overlay_reports_not_ready_until_target_is_reopened() {
+        let files = DiskFiles::new();
+        let backup = files.overlay.with_extension("overlay-backup");
+        let mut target = files.target();
+
+        // The journal commit succeeds, but applying it fails while the
+        // overlay path is unavailable. The target must not serve stale base
+        // data after that uncertain write outcome.
+        fs::rename(&files.overlay, &backup).expect("hide overlay image");
+        let write = cdb10(0x2A, 1, 1);
+        let write_response = target.execute(&write, &[0xC3; 512]);
+        assert_eq!(write_response.status, ScsiStatus::CheckCondition);
+
+        let read = cdb10(0x28, 1, 1);
+        let read_response = target.execute(&read, &[]);
+        assert_eq!(read_response.status, ScsiStatus::CheckCondition);
+        let sense = read_response.sense.expect("not-ready sense");
+        assert_eq!(sense.key, 0x02);
+        assert_eq!(sense.asc, 0x04);
+        assert_eq!(sense.ascq, 0x02);
+
+        drop(target);
+        fs::rename(&backup, &files.overlay).expect("restore overlay image");
+
+        let mut recovered = files.target();
+        let recovered_data = recovered.execute(&read, &[]);
+        assert_eq!(recovered_data.status, ScsiStatus::Good);
+        assert_eq!(recovered_data.data, vec![0xC3; 512]);
+    }
+
+    #[test]
     fn unsupported_commands_return_illegal_request() {
         let files = DiskFiles::new();
         let mut target = files.target();
