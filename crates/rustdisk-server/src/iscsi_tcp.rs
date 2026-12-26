@@ -633,7 +633,7 @@ mod tests {
         write_command.header_mut()[1] = 0xA0; // Final + write.
         write_command.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
         write_command.header_mut()[20..24].copy_from_slice(&512_u32.to_be_bytes());
-        write_command.header_mut()[24..28].copy_from_slice(&12_u32.to_be_bytes());
+        write_command.header_mut()[24..28].copy_from_slice(&13_u32.to_be_bytes());
         let mut write_cdb = [0_u8; 16];
         write_cdb[0] = 0x2A;
         write_cdb[5] = 2;
@@ -651,7 +651,7 @@ mod tests {
         read_command.header_mut()[1] = 0xC0; // Final + read.
         read_command.header_mut()[16..20].copy_from_slice(&13_u32.to_be_bytes());
         read_command.header_mut()[20..24].copy_from_slice(&512_u32.to_be_bytes());
-        read_command.header_mut()[24..28].copy_from_slice(&13_u32.to_be_bytes());
+        read_command.header_mut()[24..28].copy_from_slice(&14_u32.to_be_bytes());
         let mut read_cdb = [0_u8; 16];
         read_cdb[0] = 0x28;
         read_cdb[5] = 2;
@@ -666,7 +666,7 @@ mod tests {
 
         let mut logout = IscsiPdu::new(0x06);
         logout.header_mut()[16..20].copy_from_slice(&14_u32.to_be_bytes());
-        logout.header_mut()[24..28].copy_from_slice(&14_u32.to_be_bytes());
+        logout.header_mut()[24..28].copy_from_slice(&15_u32.to_be_bytes());
         client
             .write_all(&logout.encode().expect("encode logout"))
             .expect("send logout");
