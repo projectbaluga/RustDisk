@@ -1,6 +1,6 @@
 # RustDisk iSCSI and SCSI Implementation Specification
 
-Version 0.1-draft | Prototype specification; real initiator traces may change command coverage.
+Version 0.2-draft | Initial SCSI command processor subset implemented; iSCSI transport and interoperability remain unimplemented.
 
 ## 1. Scope and role
 
@@ -68,14 +68,16 @@ This is a candidate baseline for a direct-access block LUN, not an assertion tha
 
 | Command | Initial treatment | Notes |
 |---|---|---|
-| TEST UNIT READY | Implement | Correct ready/not-ready state and sense |
-| INQUIRY | Implement | Standard response and only truthful VPD pages |
-| REQUEST SENSE | Implement | Relevant current sense state |
-| READ CAPACITY (10) | Implement | Correct last LBA and logical block length |
-| READ CAPACITY (16) | Implement | Large capacity and requested features |
-| READ (10)/(16) | Implement | Bounds, length, and ordering |
-| WRITE (10)/(16) | Implement | Overlay routing and durability |
-| SYNCHRONIZE CACHE (10)/(16) | Implement | Maps to storage flush semantics |
+| TEST UNIT READY | Implemented in command processor | Returns GOOD; target readiness state is currently assumed once CowDisk opens |
+| INQUIRY | Standard page implemented | VPD pages are not implemented |
+| REQUEST SENSE | Not implemented in command processor | Typed sense data is returned with CHECK CONDITION for the future transport layer to encode |
+| READ CAPACITY (10) | Implemented | Correct last LBA and logical block length for the 32-bit command |
+| READ CAPACITY (16) | Not implemented | Required for large-capacity initiators |
+| READ (10) | Implemented | Bounds and exact transfer length validated |
+| WRITE (10) | Implemented | Full-block overlay writes; multi-block writes are currently committed one block at a time |
+| READ/WRITE (16) | Not implemented | Future extension |
+| SYNCHRONIZE CACHE (10) | Implemented conservatively | Accepted because each overlay block write is journal-committed and synced before completion |
+| SYNCHRONIZE CACHE (16) | Not implemented | Future extension |
 | MODE SENSE (6)/(10) | Conservative | Report only supported pages |
 | REPORT LUNS | Implement | Only exposed LUNs |
 | START STOP UNIT | Safe behavior | Must not power down shared server media |
@@ -85,7 +87,7 @@ This is a candidate baseline for a direct-access block LUN, not an assertion tha
 | Persistent Reservation IN/OUT | Defer for single-server MVP unless required | Required before PR-based clustered ownership claims |
 | COMPARE AND WRITE | Defer unless required | Requires atomic block semantics |
 
-For unsupported commands, return a standards-consistent CHECK CONDITION/sense response. Never return GOOD while silently ignoring an operation that changes data or device state.
+For unsupported commands, return a CHECK CONDITION with ILLEGAL REQUEST. The initial command processor returns sense fields as a typed result; fixed/descriptor sense encoding and iSCSI response integration are not implemented yet. Never return GOOD while silently ignoring an operation that changes data or device state.
 
 ## 5. Status, sense, and unit attention
 
