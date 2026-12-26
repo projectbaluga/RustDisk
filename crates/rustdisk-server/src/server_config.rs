@@ -14,6 +14,15 @@ use rustdisk_image::cow::OverlayMode;
 
 use crate::clients::{ClientDiskConfig, ClientRegistryError, ClientTargetRegistry};
 
+/// iSCSI authentication mode selected for the loopback service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthenticationMode {
+    /// Development-only AuthMethod=None mode.
+    None,
+    /// CHAP-MD5 authentication backed by the Windows Credential Manager.
+    Chap,
+}
+
 /// Validated settings needed to start the loopback iSCSI service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
@@ -23,6 +32,10 @@ pub struct ServerConfig {
     pub port: u16,
     /// Maximum receive data segment length advertised by the target.
     pub max_recv_data_segment_length: u32,
+    /// Login authentication mode.
+    pub authentication: AuthenticationMode,
+    /// Require mutual CHAP authentication when CHAP is selected.
+    pub require_mutual_chap: bool,
     /// Configured per-initiator virtual disks.
     pub clients: Vec<ClientDiskConfig>,
 }
@@ -166,7 +179,13 @@ impl ServerConfig {
 
         validate_keys(
             &server,
-            &["target_name", "port", "max_recv_data_segment_length"],
+            &[
+                "target_name",
+                "port",
+                "max_recv_data_segment_length",
+                "authentication",
+                "require_mutual_chap",
+            ],
         )?;
         let target_name = take_required(&mut server, "target_name")?;
         if target_name.trim().is_empty() || target_name.contains('\0') {
@@ -201,6 +220,42 @@ impl ServerConfig {
                 })
                 .transpose()?
                 .unwrap_or(256 * 1024);
+        let authentication = match take_optional(&mut server, "authentication") {
+            None => AuthenticationMode::None,
+            Some((value, line)) => match value.as_str() {
+                "none" => AuthenticationMode::None,
+                "chap" => AuthenticationMode::Chap,
+                _ => {
+                    return Err(ConfigError::at(
+                        line,
+                        "authentication must be 'none' or 'chap'",
+                    ));
+                }
+            },
+        };
+        let (require_mutual_chap, mutual_line) =
+            take_optional(&mut server, "require_mutual_chap")
+                .map(|(value, line)| {
+                    let enabled = match value.as_str() {
+                        "yes" => true,
+                        "no" => false,
+                        _ => {
+                            return Err(ConfigError::at(
+                                line,
+                                "require_mutual_chap must be 'yes' or 'no'",
+                            ));
+                        }
+                    };
+                    Ok((enabled, line))
+                })
+                .transpose()?
+                .unwrap_or((false, 0));
+        if require_mutual_chap && authentication != AuthenticationMode::Chap {
+            return Err(ConfigError::at(
+                mutual_line,
+                "require_mutual_chap=yes requires authentication=chap",
+            ));
+        }
 
         let mut clients = Vec::with_capacity(client_fields.len());
         for mut fields in client_fields {
@@ -267,6 +322,8 @@ impl ServerConfig {
             target_name,
             port,
             max_recv_data_segment_length,
+            authentication,
+            require_mutual_chap,
             clients,
         })
     }
@@ -332,7 +389,7 @@ fn take_optional(fields: &mut Fields, key: &str) -> Option<(String, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigError, ServerConfig};
+    use super::{AuthenticationMode, ConfigError, ServerConfig};
     use rustdisk_image::cow::OverlayMode;
 
     const SAMPLE: &str = r#"
@@ -383,6 +440,8 @@ overlay_mode = disposable
         .expect("parse defaults");
         assert_eq!(config.port, 3260);
         assert_eq!(config.max_recv_data_segment_length, 256 * 1024);
+        assert_eq!(config.authentication, AuthenticationMode::None);
+        assert!(!config.require_mutual_chap);
         assert_eq!(config.clients[0].logical_block_size_bytes, 512);
         assert_eq!(config.clients[0].overlay_mode, OverlayMode::Persistent);
     }
@@ -450,6 +509,38 @@ overlay_mode = disposable
     #[test]
     fn requires_a_client_mapping() {
         assert!(ServerConfig::parse("[server]\ntarget_name=iqn.a\n").is_err());
+    }
+
+    #[test]
+    fn parses_chap_authentication_and_mutual_requirement() {
+        let source = SAMPLE.replace(
+            "max_recv_data_segment_length = 65536",
+            "max_recv_data_segment_length = 65536\\nauthentication = chap\\nrequire_mutual_chap = yes",
+        );
+        let config = ServerConfig::parse(&source).expect("parse CHAP config");
+        assert_eq!(config.authentication, AuthenticationMode::Chap);
+        assert!(config.require_mutual_chap);
+    }
+
+    #[test]
+    fn rejects_mutual_chap_when_authentication_is_disabled() {
+        let source = SAMPLE.replace("port = 3260", "port = 3260\\nrequire_mutual_chap = yes");
+        assert!(ServerConfig::parse(&source).is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_authentication_mode() {
+        let source = SAMPLE.replace("port = 3260", "port = 3260\\nauthentication = password");
+        assert!(ServerConfig::parse(&source).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_mutual_chap_setting() {
+        let source = SAMPLE.replace(
+            "max_recv_data_segment_length = 65536",
+            "max_recv_data_segment_length = 65536\\nauthentication = chap\\nrequire_mutual_chap = maybe",
+        );
+        assert!(ServerConfig::parse(&source).is_err());
     }
 
     #[test]
