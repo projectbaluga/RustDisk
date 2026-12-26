@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Condvar, Mutex};
 
+use crate::chap::ChapAuthConfig;
 use crate::iscsi::{IscsiPdu, IscsiStreamDecoder, PduError};
 use crate::login::{LoginError, LoginPolicy, LoginSession};
 use crate::scsi::{MAX_SCSI_TRANSFER_BYTES, ScsiResponse, ScsiSense, ScsiStatus, ScsiTarget};
@@ -101,7 +102,7 @@ impl LoopbackIscsiListener {
     }
 
     /// Accepts one client and provisions its target after the initiator identity
-    /// has completed login negotiation.
+    /// has completed unauthenticated loopback login negotiation.
     pub fn serve_next_with_target_factory<F>(
         &self,
         policy: LoginPolicy,
@@ -112,6 +113,24 @@ impl LoopbackIscsiListener {
     {
         let (stream, _) = self.listener.accept()?;
         serve_connection_with_target_factory(stream, policy, target_factory)
+    }
+
+    /// Accepts one loopback client using CHAP authentication and provisions its
+    /// isolated target only after authentication and operational negotiation.
+    ///
+    /// The listener remains bound to 127.0.0.1. This method does not enable LAN
+    /// access; a protected credential provider and target ACL are still required.
+    pub fn serve_next_with_chap_target_factory<F>(
+        &self,
+        policy: LoginPolicy,
+        authentication: ChapAuthConfig,
+        target_factory: F,
+    ) -> Result<(), IscsiTcpError>
+    where
+        F: FnOnce(&str) -> Result<ScsiTarget, IscsiTcpError>,
+    {
+        let (stream, _) = self.listener.accept()?;
+        serve_connection_with_chap_target_factory(stream, policy, authentication, target_factory)
     }
 }
 
@@ -167,24 +186,59 @@ pub fn serve_connection(
 /// Serves one connection and creates its isolated target after login identifies
 /// the initiator. The factory is invoked at most once per connection.
 pub fn serve_connection_with_target_factory<F>(
-    mut stream: TcpStream,
+    stream: TcpStream,
     policy: LoginPolicy,
     target_factory: F,
 ) -> Result<(), IscsiTcpError>
 where
     F: FnOnce(&str) -> Result<ScsiTarget, IscsiTcpError>,
 {
+    ensure_loopback_peer(&stream)?;
+    if !policy.allow_unauthenticated_loopback {
+        return Err(IscsiTcpError::Login(LoginError::AuthenticationRequired));
+    }
+    let login = LoginSession::new(policy.clone())?;
+    serve_connection_with_login_factory(stream, policy, login, target_factory)
+}
+
+/// Serves one loopback TCP connection using CHAP authentication.
+///
+/// CHAP does not itself encrypt traffic. This entry point remains loopback-only
+/// until a protected credential provider, target ACLs, and transport security
+/// policy are complete.
+pub fn serve_connection_with_chap_target_factory<F>(
+    stream: TcpStream,
+    policy: LoginPolicy,
+    authentication: ChapAuthConfig,
+    target_factory: F,
+) -> Result<(), IscsiTcpError>
+where
+    F: FnOnce(&str) -> Result<ScsiTarget, IscsiTcpError>,
+{
+    ensure_loopback_peer(&stream)?;
+    let login = LoginSession::new_with_chap(policy.clone(), authentication)?;
+    serve_connection_with_login_factory(stream, policy, login, target_factory)
+}
+
+fn ensure_loopback_peer(stream: &TcpStream) -> Result<(), IscsiTcpError> {
     let peer = stream.peer_addr()?;
     if !peer.ip().is_loopback() {
         return Err(IscsiTcpError::NonLoopbackPeer);
     }
-    if !policy.allow_unauthenticated_loopback {
-        return Err(IscsiTcpError::Login(LoginError::AuthenticationRequired));
-    }
+    Ok(())
+}
 
+fn serve_connection_with_login_factory<F>(
+    mut stream: TcpStream,
+    policy: LoginPolicy,
+    mut login: LoginSession,
+    target_factory: F,
+) -> Result<(), IscsiTcpError>
+where
+    F: FnOnce(&str) -> Result<ScsiTarget, IscsiTcpError>,
+{
     stream.set_nodelay(true)?;
     let maximum_data_segment_length = policy.max_recv_data_segment_length as usize;
-    let mut login = LoginSession::new(policy)?;
     let mut incoming_pdus = IncomingPduBuffer::new(maximum_data_segment_length)?;
     let mut stat_sn = 0_u32;
     let mut expected_cmd_sn = 0_u32;
