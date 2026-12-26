@@ -8,6 +8,10 @@ publish = false
 [dependencies]
 rustdisk-core = { path = "../rustdisk-core" }
 rustdisk-image = { path = "../rustdisk-image" }
+getrandom = "=0.4.4"
+md5 = "=0.8.1"
+subtle = "=2.6.1"
+zeroize = { version = "=1.8.2", default-features = false }
 
 [lints]
 workspace = true
