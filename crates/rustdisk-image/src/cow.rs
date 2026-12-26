@@ -256,7 +256,9 @@ fn normalized_path(path: &Path) -> io::Result<PathBuf> {
         return fs::canonicalize(path);
     }
 
-    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let file_name = path.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "storage path must name a file")
@@ -338,7 +340,10 @@ mod tests {
         disk.read_blocks(BlockRange::new(3, 1), &mut block)
             .expect("unmodified base");
         assert_eq!(block, vec![0x31; 512]);
-        assert_eq!(fs::read(&files.base).expect("read shared base"), vec![0x31; 4096]);
+        assert_eq!(
+            fs::read(&files.base).expect("read shared base"),
+            vec![0x31; 4096]
+        );
     }
 
     #[test]
