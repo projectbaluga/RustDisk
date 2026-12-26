@@ -45,4 +45,4 @@ The eventual file-backed writer must preserve this ordering:
 1. Replay committed transactions returned by open in global sequence order, using idempotent image-write semantics.
 2. Do not retire journal records until image application and the checkpoint that records the applied generation are durably ordered.
 
-This document does not claim that a successful operating-system sync guarantees survival of every hardware or controller failure. That requires platform-specific testing. Image mutation remains disabled until replay, checkpointing, cross-process exclusive ownership, and fault-injection tests are implemented.
+This document does not claim that a successful operating-system sync guarantees survival of every hardware or controller failure. That requires platform-specific testing. Image mutation remains disabled until replay and checkpointing are implemented and fault-injection tests validate the complete recovery path.

@@ -1,9 +1,10 @@
 //! Read-only access to raw virtual-disk image files.
 //!
-//! Raw-image access and write-ahead journal format primitives.
+//! Read-only raw-image access and durable transaction-journal primitives.
 //!
-//! The image reader remains read-only. The journal module currently provides
-//! in-memory record framing and scanning only; it does not perform durable I/O.
+//! The raw-image reader remains read-only. The transaction journal supports
+//! validated file-backed appends and recovery scanning, but does not yet replay
+//! committed writes into images or provide checkpoint retirement.
 
 pub mod journal;
 pub mod transaction;
