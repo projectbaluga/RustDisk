@@ -67,7 +67,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. Direct writable-image APIs are still withheld. A recovery primitive can replay validated committed journal transactions idempotently into an image while holding an exclusive lock; it prevalidates every write range before mutation and syncs after each transaction. Journal checkpoint/retirement and an integrated write path are still not implemented. Network services and client boot are also not yet implemented.
+The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. Direct writable-image APIs are still withheld. The storage crate can open a transaction journal, replay validated committed writes into the image before returning the journal for further writes, and hold exclusive locks during recovery. Replay is idempotent, prevalidates every write range before mutation, and syncs after each transaction. Journal checkpoint/retirement and a production-facing write API are still not implemented. Network services and client boot are also not yet implemented.
 
 ## Documentation
 
