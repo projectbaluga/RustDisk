@@ -15,7 +15,6 @@ use crate::login::{LoginError, LoginPolicy, LoginSession};
 use crate::scsi::{ScsiResponse, ScsiSense, ScsiStatus, ScsiTarget, MAX_SCSI_TRANSFER_BYTES};
 
 const READ_BUFFER_BYTES: usize = 16 * 1024;
-const MAX_DATA_SEGMENT_LENGTH: usize = 256 * 1024;
 const MAX_FIRST_BURST_LENGTH: usize = 64 * 1024;
 const MAX_BURST_LENGTH: usize = 256 * 1024;
 const MAX_CONCURRENT_SESSIONS: usize = 32;
@@ -183,8 +182,9 @@ where
     }
 
     stream.set_nodelay(true)?;
-    let mut decoder = IscsiStreamDecoder::new(MAX_DATA_SEGMENT_LENGTH)?;
+    let maximum_data_segment_length = policy.max_recv_data_segment_length as usize;
     let mut login = LoginSession::new(policy)?;
+    let mut decoder = IscsiStreamDecoder::new(maximum_data_segment_length)?;
     let mut stat_sn = 0_u32;
     let mut expected_cmd_sn = 0_u32;
     let mut target: Option<ScsiTarget> = None;
@@ -361,8 +361,9 @@ fn receive_scsi_write_data(
                 .map_err(|_| IscsiTcpError::SequenceOverflow)?
                 .to_be_bytes(),
         );
+        // RFC 7143 Section 11.8.3: R2T carries the next StatSN but does
+        // not advance the connection's StatSN.
         stream.write_all(&r2t.encode()?)?;
-        *stat_sn = stat_sn.wrapping_add(1);
 
         let mut burst_received = 0_usize;
         let mut data_sn = 0_u32;
