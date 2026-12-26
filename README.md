@@ -60,7 +60,10 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Scaffold CI (Windows and Ubuntu) | Passed |
 | Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
-| iSCSI PDU framing | Bounded BHS/AHS/data-segment encoder plus incremental decoder for fragmented/coalesced TCP reads; no digest negotiation or session state |\n| Restricted iSCSI login negotiation | Implemented state machine for loopback-only AuthMethod=None, digest=None, one connection, ERL 0; not connected to TCP yet |\n| iSCSI target transport and sessions | Not implemented |
+| iSCSI PDU framing | Bounded BHS/AHS/data-segment encoder plus incremental decoder for fragmented/coalesced TCP reads; digests are disabled |
+| Restricted iSCSI login negotiation | Connected to loopback TCP prototype; AuthMethod=None, digest=None, one connection, ERL 0 |
+| Loopback iSCSI TCP target | One-session prototype with Login, SCSI Command, NOP-Out, Text, and Logout handling; immediate writes only; no LAN exposure |
+| Full iSCSI target compliance | Not implemented |
 | SCSI command processor | Initial subset implemented: TEST UNIT READY, standard INQUIRY, REQUEST SENSE, READ CAPACITY(10/16), READ/WRITE(10/16), SYNCHRONIZE CACHE(10/16); 16 MiB command transfer cap; Windows and Ubuntu CI passed |
 | Journal-backed writable raw-image API | Implemented; Windows and Ubuntu CI passed |
 | Per-client copy-on-write overlay | Implemented prototype: immutable base reads, independent overlay+journal, persistent/disposable modes; Windows and Ubuntu CI passed |
@@ -108,7 +111,8 @@ Run the server CLI:
 
     cargo run -p rustdisk-server -- --help
     cargo run -p rustdisk-server -- create-image ./images/lab.img 10737418240 512
-    cargo run -p rustdisk-server -- inspect-image ./images/lab.img\n    cargo run -p rustdisk-server -- serve-loopback ./images/base.img ./overlays/client0.img ./overlays/client0.journal iqn.2026-01.local.rustdisk:client0 3260 512
+    cargo run -p rustdisk-server -- inspect-image ./images/lab.img
+    cargo run -p rustdisk-server -- serve-loopback ./images/base.img ./overlays/client0.img ./overlays/client0.journal iqn.2026-01.local.rustdisk:client0 3260 512
 
 Image creation uses exclusive file creation and refuses to overwrite an existing path. The requested capacity must be positive and aligned to the selected logical block size. `serve-loopback` accepts one session on IPv4 loopback only and exits after disconnect. Passing CI validates the code and tests included in the prototype; it does not validate LAN deployment, full iSCSI interoperability, PXE/network boot, Windows boot, or power-loss durability.
 
