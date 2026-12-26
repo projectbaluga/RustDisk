@@ -103,7 +103,8 @@ pub fn serve_connection(
                     if !login.is_full_feature() {
                         return Err(IscsiTcpError::NotLoggedIn);
                     }
-                    let response = make_empty_text_response(&pdu);
+                    let response = make_empty_text_response(&pdu, stat_sn);
+                    stat_sn = stat_sn.wrapping_add(1);
                     stream.write_all(&response.encode()?)?;
                 }
                 0x06 => {
@@ -247,11 +248,13 @@ fn handle_scsi_command(
                 .map_err(|_| IscsiTcpError::SequenceOverflow)?
                 .to_be_bytes(),
         );
-        pdu.header_mut()[44..48].copy_from_slice(
-            &u32::try_from(residual)
-                .map_err(|_| IscsiTcpError::SequenceOverflow)?
-                .to_be_bytes(),
-        );
+        if final_segment {
+            pdu.header_mut()[44..48].copy_from_slice(
+                &u32::try_from(residual)
+                    .map_err(|_| IscsiTcpError::SequenceOverflow)?
+                    .to_be_bytes(),
+            );
+        }
         pdu.set_data_segment(data[offset..end].to_vec());
         pdus.push(pdu);
         offset = end;
@@ -301,18 +304,30 @@ fn make_nop_in(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
     response
 }
 
-fn make_empty_text_response(request: &IscsiPdu) -> IscsiPdu {
+fn next_command_window(request: &IscsiPdu) -> u32 {
+    u32::from_be_bytes(request.header()[24..28].try_into().unwrap_or([0; 4]))
+        .saturating_add(1)
+}
+
+fn make_empty_text_response(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
     let mut response = IscsiPdu::new(0x24); // Text Response.
+    let next_cmd_sn = next_command_window(request);
     response.header_mut()[1] = 0x80;
     response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
+    response.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+    response.header_mut()[28..32].copy_from_slice(&next_cmd_sn.to_be_bytes());
+    response.header_mut()[32..36].copy_from_slice(&next_cmd_sn.to_be_bytes());
     response
 }
 
 fn make_logout_response(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
     let mut response = IscsiPdu::new(0x26); // Logout Response.
+    let next_cmd_sn = next_command_window(request);
     response.header_mut()[1] = 0x80;
     response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
     response.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+    response.header_mut()[28..32].copy_from_slice(&next_cmd_sn.to_be_bytes());
+    response.header_mut()[32..36].copy_from_slice(&next_cmd_sn.to_be_bytes());
     response
 }
 
@@ -548,7 +563,7 @@ mod tests {
         assert_eq!(read_response.data_segment(), vec![0xA5; 512]);
 
         let mut logout = IscsiPdu::new(0x06);
-        logout.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
+        logout.header_mut()[16..20].copy_from_slice(&14_u32.to_be_bytes());
         client
             .write_all(&logout.encode().expect("encode logout"))
             .expect("send logout");
