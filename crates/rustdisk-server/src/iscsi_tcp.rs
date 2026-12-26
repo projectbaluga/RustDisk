@@ -1,0 +1,488 @@
+//! Loopback-only TCP transport for the initial iSCSI target prototype.
+//!
+//! This transport intentionally binds only to 127.0.0.1 because login currently
+//! supports AuthMethod=None and no CHAP. It supports login, NOP-Out, Logout,
+//! and SCSI Command PDUs with immediate write data. R2T/Data-Out and digests are
+//! not supported.
+
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+
+use crate::iscsi::{IscsiPdu, IscsiStreamDecoder, PduError};
+use crate::login::{LoginError, LoginPolicy, LoginSession};
+use crate::scsi::{ScsiResponse, ScsiSense, ScsiStatus, ScsiTarget};
+
+const READ_BUFFER_BYTES: usize = 16 * 1024;
+const MAX_DATA_SEGMENT_LENGTH: usize = 256 * 1024;
+const MAX_FIRST_BURST_LENGTH: usize = 64 * 1024;
+
+/// Loopback-only iSCSI TCP listener.
+pub struct LoopbackIscsiListener {
+    listener: TcpListener,
+}
+
+impl LoopbackIscsiListener {
+    /// Binds an IPv4 loopback listener on the requested port.
+    ///
+    /// Pass zero to let the operating system choose an available port.
+    pub fn bind(port: u16) -> io::Result<Self> {
+        let listener = TcpListener::bind(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+        ))?;
+        Ok(Self { listener })
+    }
+
+    /// Returns the actual local socket address.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// Accepts one client and serves it until disconnect or protocol failure.
+    ///
+    /// A distinct ScsiTarget must be supplied for each client so that client
+    /// overlays are not shared accidentally.
+    pub fn serve_next(
+        &self,
+        target: ScsiTarget,
+        policy: LoginPolicy,
+    ) -> Result<(), IscsiTcpError> {
+        let (stream, _) = self.listener.accept()?;
+        serve_connection(stream, target, policy)
+    }
+}
+
+/// Serves one already-accepted loopback TCP connection.
+pub fn serve_connection(
+    mut stream: TcpStream,
+    mut target: ScsiTarget,
+    policy: LoginPolicy,
+) -> Result<(), IscsiTcpError> {
+    let peer = stream.peer_addr()?;
+    if !peer.ip().is_loopback() {
+        return Err(IscsiTcpError::NonLoopbackPeer);
+    }
+    if !policy.allow_unauthenticated_loopback {
+        return Err(IscsiTcpError::Login(LoginError::AuthenticationRequired));
+    }
+
+    stream.set_nodelay(true)?;
+    let mut decoder = IscsiStreamDecoder::new(MAX_DATA_SEGMENT_LENGTH)?;
+    let mut login = LoginSession::new(policy)?;
+    let mut stat_sn = 0_u32;
+    let mut read_buffer = [0_u8; READ_BUFFER_BYTES];
+
+    loop {
+        let read = stream.read(&mut read_buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+
+        let pdus = decoder.push(&read_buffer[..read])?;
+        for pdu in pdus {
+            let opcode = pdu.header()[0] & 0x3F;
+            match opcode {
+                0x03 => {
+                    let response = login.handle_login_request(&pdu)?;
+                    stream.write_all(&response.encode()?)?;
+                    if login.is_full_feature() {
+                        stat_sn = 1;
+                    }
+                }
+                0x01 => {
+                    if !login.is_full_feature() {
+                        return Err(IscsiTcpError::NotLoggedIn);
+                    }
+                    let responses = handle_scsi_command(&mut target, &pdu, &mut stat_sn)?;
+                    for response in responses {
+                        stream.write_all(&response.encode()?)?;
+                    }
+                }
+                0x00 => {
+                    if !login.is_full_feature() {
+                        return Err(IscsiTcpError::NotLoggedIn);
+                    }
+                    let response = make_nop_in(&pdu, stat_sn);
+                    stat_sn = stat_sn.wrapping_add(1);
+                    stream.write_all(&response.encode()?)?;
+                }
+                0x04 => {
+                    if !login.is_full_feature() {
+                        return Err(IscsiTcpError::NotLoggedIn);
+                    }
+                    let response = make_empty_text_response(&pdu);
+                    stream.write_all(&response.encode()?)?;
+                }
+                0x06 => {
+                    let response = make_logout_response(&pdu, stat_sn);
+                    stream.write_all(&response.encode()?)?;
+                    return Ok(());
+                }
+                other => return Err(IscsiTcpError::UnsupportedOpcode(other)),
+            }
+        }
+    }
+}
+
+fn handle_scsi_command(
+    target: &mut ScsiTarget,
+    request: &IscsiPdu,
+    stat_sn: &mut u32,
+) -> Result<Vec<IscsiPdu>, IscsiTcpError> {
+    let header = request.header();
+    if header[1] & 0x80 == 0 {
+        return Err(IscsiTcpError::InvalidScsiCommand);
+    }
+    if header[8..16].iter().any(|byte| *byte != 0) {
+        return Err(IscsiTcpError::UnsupportedLun);
+    }
+
+    let read = header[1] & 0x40 != 0;
+    let write = header[1] & 0x20 != 0;
+    if read && write {
+        return Err(IscsiTcpError::InvalidScsiCommand);
+    }
+    let expected_length = u32::from_be_bytes(
+        header[20..24]
+            .try_into()
+            .map_err(|_| IscsiTcpError::InvalidScsiCommand)?,
+    ) as usize;
+    let cdb = &header[32..48];
+
+    let response = if write {
+        if expected_length > MAX_FIRST_BURST_LENGTH
+            || request.data_segment().len() != expected_length
+        {
+            check_condition(0x05, 0x1A, 0x00)
+        } else {
+            target.execute(cdb, request.data_segment())
+        }
+    } else if read {
+        if !request.data_segment().is_empty() {
+            check_condition(0x05, 0x24, 0x00)
+        } else {
+            target.execute(cdb, &[])
+        }
+    } else if expected_length != 0 || !request.data_segment().is_empty() {
+        check_condition(0x05, 0x24, 0x00)
+    } else {
+        target.execute(cdb, &[])
+    };
+
+    let cmd_sn = u32::from_be_bytes(
+        header[24..28]
+            .try_into()
+            .map_err(|_| IscsiTcpError::InvalidScsiCommand)?,
+    );
+    let next_cmd_sn = cmd_sn.checked_add(1).ok_or(IscsiTcpError::SequenceOverflow)?;
+
+    if response.status == ScsiStatus::CheckCondition {
+        let sense = encode_sense(response.sense.unwrap_or(ScsiSense {
+            key: 0x04,
+            asc: 0x44,
+            ascq: 0x00,
+        }));
+        let mut pdu = scsi_response_pdu(request, 0x02, *stat_sn, next_cmd_sn);
+        pdu.set_data_segment(sense);
+        *stat_sn = stat_sn.wrapping_add(1);
+        return Ok(vec![pdu]);
+    }
+
+    if !read || response.data.is_empty() {
+        let pdu = scsi_response_pdu(request, 0x00, *stat_sn, next_cmd_sn);
+        *stat_sn = stat_sn.wrapping_add(1);
+        return Ok(vec![pdu]);
+    }
+
+    let data = &response.data[..response.data.len().min(expected_length)];
+    let residual = expected_length.saturating_sub(data.len());
+    let mut pdus = Vec::new();
+    let mut offset = 0_usize;
+    let mut data_sn = 0_u32;
+    while offset < data.len() {
+        let end = (offset + MAX_DATA_SEGMENT_LENGTH).min(data.len());
+        let final_segment = end == data.len();
+        let mut pdu = IscsiPdu::new(0x25); // Data-In.
+        pdu.header_mut()[1] = if final_segment {
+            0x80 | 0x01 | if residual > 0 { 0x02 } else { 0 }
+        } else {
+            0x00
+        };
+        pdu.header_mut()[3] = 0x00;
+        pdu.header_mut()[8..16].copy_from_slice(&header[8..16]);
+        pdu.header_mut()[16..20].copy_from_slice(&header[16..20]);
+        pdu.header_mut()[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
+        if final_segment {
+            pdu.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+            pdu.header_mut()[28..32].copy_from_slice(&next_cmd_sn.to_be_bytes());
+            pdu.header_mut()[32..36].copy_from_slice(&next_cmd_sn.to_be_bytes());
+        }
+        pdu.header_mut()[36..40].copy_from_slice(&data_sn.to_be_bytes());
+        pdu.header_mut()[40..44].copy_from_slice(
+            &u32::try_from(offset)
+                .map_err(|_| IscsiTcpError::SequenceOverflow)?
+                .to_be_bytes(),
+        );
+        pdu.header_mut()[44..48].copy_from_slice(
+            &u32::try_from(residual)
+                .map_err(|_| IscsiTcpError::SequenceOverflow)?
+                .to_be_bytes(),
+        );
+        pdu.set_data_segment(data[offset..end].to_vec());
+        pdus.push(pdu);
+        offset = end;
+        data_sn = data_sn.wrapping_add(1);
+    }
+    *stat_sn = stat_sn.wrapping_add(1);
+    Ok(pdus)
+}
+
+fn scsi_response_pdu(
+    request: &IscsiPdu,
+    status: u8,
+    stat_sn: u32,
+    next_cmd_sn: u32,
+) -> IscsiPdu {
+    let mut pdu = IscsiPdu::new(0x21); // SCSI Response.
+    pdu.header_mut()[1] = 0x80;
+    pdu.header_mut()[3] = status;
+    pdu.header_mut()[8..16].copy_from_slice(&request.header()[8..16]);
+    pdu.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
+    pdu.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+    pdu.header_mut()[28..32].copy_from_slice(&next_cmd_sn.to_be_bytes());
+    pdu.header_mut()[32..36].copy_from_slice(&next_cmd_sn.to_be_bytes());
+    pdu
+}
+
+fn encode_sense(sense: ScsiSense) -> Vec<u8> {
+    let mut data = vec![0_u8; 18];
+    data[0] = 0x70;
+    data[2] = sense.key;
+    data[7] = 10;
+    data[12] = sense.asc;
+    data[13] = sense.ascq;
+    data
+}
+
+fn check_condition(key: u8, asc: u8, ascq: u8) -> ScsiResponse {
+    ScsiResponse {
+        status: ScsiStatus::CheckCondition,
+        data: Vec::new(),
+        sense: Some(ScsiSense { key, asc, ascq }),
+    }
+}
+
+fn make_nop_in(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
+    let mut response = IscsiPdu::new(0x20); // NOP-In.
+    response.header_mut()[1] = 0x80;
+    response.header_mut()[8..16].copy_from_slice(&request.header()[8..16]);
+    response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
+    response.header_mut()[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
+    response.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+    response
+}
+
+fn make_empty_text_response(request: &IscsiPdu) -> IscsiPdu {
+    let mut response = IscsiPdu::new(0x24); // Text Response.
+    response.header_mut()[1] = 0x80;
+    response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
+    response
+}
+
+fn make_logout_response(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
+    let mut response = IscsiPdu::new(0x26); // Logout Response.
+    response.header_mut()[1] = 0x80;
+    response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
+    response.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+    response
+}
+
+/// Errors returned by the initial loopback iSCSI TCP service.
+#[derive(Debug)]
+pub enum IscsiTcpError {
+    /// Socket I/O failed.
+    Io(io::Error),
+    /// PDU framing failed.
+    Pdu(PduError),
+    /// Login negotiation failed.
+    Login(LoginError),
+    /// The peer is not a loopback address.
+    NonLoopbackPeer,
+    /// A SCSI command arrived before login completed.
+    NotLoggedIn,
+    /// The command referenced a nonzero LUN.
+    UnsupportedLun,
+    /// SCSI command flags or fields are invalid for this profile.
+    InvalidScsiCommand,
+    /// An unsupported initiator opcode was received.
+    UnsupportedOpcode(u8),
+    /// A sequence counter overflowed.
+    SequenceOverflow,
+}
+
+impl From<io::Error> for IscsiTcpError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<PduError> for IscsiTcpError {
+    fn from(value: PduError) -> Self {
+        Self::Pdu(value)
+    }
+}
+
+impl From<LoginError> for IscsiTcpError {
+    fn from(value: LoginError) -> Self {
+        Self::Login(value)
+    }
+}
+
+impl std::fmt::Display for IscsiTcpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "iSCSI TCP error: {self:?}")
+    }
+}
+
+impl std::error::Error for IscsiTcpError {}
+
+#[cfg(test)]
+mod tests {
+    use super::LoopbackIscsiListener;
+    use crate::iscsi::{IscsiPdu, IscsiStreamDecoder};
+    use crate::login::LoginPolicy;
+    use crate::scsi::ScsiTarget;
+    use rustdisk_image::cow::{CowDisk, OverlayMode};
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct Files {
+        base: PathBuf,
+        overlay: PathBuf,
+        journal: PathBuf,
+    }
+
+    impl Files {
+        fn new() -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let stem = format!("rustdisk-iscsi-tcp-{}-{id}", std::process::id());
+            let root = std::env::temp_dir();
+            let base = root.join(format!("{stem}.base"));
+            let overlay = root.join(format!("{stem}.overlay"));
+            let journal = root.join(format!("{stem}.journal"));
+            fs::write(&base, vec![0x22; 4096]).expect("create base image");
+            Self { base, overlay, journal }
+        }
+
+        fn target(&self) -> ScsiTarget {
+            ScsiTarget::new(
+                CowDisk::open(
+                    &self.base,
+                    &self.overlay,
+                    &self.journal,
+                    512,
+                    OverlayMode::Persistent,
+                )
+                .expect("open COW disk"),
+            )
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.base);
+            let _ = fs::remove_file(&self.overlay);
+            let _ = fs::remove_file(&self.journal);
+        }
+    }
+
+    fn read_pdu(stream: &mut TcpStream) -> IscsiPdu {
+        let mut decoder = IscsiStreamDecoder::new(MAX_DATA_SEGMENT_LENGTH_FOR_TEST)
+            .expect("create test decoder");
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let count = stream.read(&mut buffer).expect("read response");
+            assert_ne!(count, 0);
+            let pdus = decoder.push(&buffer[..count]).expect("decode response");
+            if let Some(pdu) = pdus.into_iter().next() {
+                return pdu;
+            }
+        }
+    }
+
+    const MAX_DATA_SEGMENT_LENGTH_FOR_TEST: usize = 256 * 1024;
+
+    fn login_request(stage: u8, next_stage: u8, text: &str) -> IscsiPdu {
+        let mut pdu = IscsiPdu::new(0x03);
+        pdu.header_mut()[1] = 0x80 | (stage << 2) | next_stage;
+        pdu.header_mut()[8..14].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        pdu.header_mut()[16..20].copy_from_slice(&9_u32.to_be_bytes());
+        pdu.header_mut()[24..28].copy_from_slice(&10_u32.to_be_bytes());
+        pdu.set_data_segment(text.as_bytes().to_vec());
+        pdu
+    }
+
+    #[test]
+    fn loopback_server_completes_login_and_scsi_inquiry() {
+        let files = Files::new();
+        let listener = LoopbackIscsiListener::bind(0).expect("bind loopback listener");
+        let address = listener.local_addr().expect("listener address");
+        let target = files.target();
+        let policy = LoginPolicy {
+            target_name: "iqn.2026-01.local.rustdisk:target0".to_owned(),
+            max_recv_data_segment_length: 256 * 1024,
+            allow_unauthenticated_loopback: true,
+        };
+
+        let server = thread::spawn(move || listener.serve_next(target, policy));
+        let mut client = TcpStream::connect(address).expect("connect to loopback target");
+        client.set_read_timeout(Some(std::time::Duration::from_secs(5))).expect("read timeout");
+
+        let security = login_request(
+            0,
+            1,
+            "InitiatorName=iqn.1991-05.com.example:client0\0TargetName=iqn.2026-01.local.rustdisk:target0\0SessionType=Normal\0AuthMethod=None\0HeaderDigest=None\0DataDigest=None\0",
+        );
+        client.write_all(&security.encode().expect("encode security login")).expect("send login");
+        assert_eq!(read_pdu(&mut client).header()[0], 0x23);
+
+        let operational = login_request(
+            1,
+            3,
+            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0",
+        );
+        client.write_all(&operational.encode().expect("encode operational login")).expect("send operational");
+        let response = read_pdu(&mut client);
+        assert_eq!(response.header()[0], 0x23);
+        assert_eq!(u16::from_be_bytes([response.header()[14], response.header()[15]]), 1);
+
+        let mut command = IscsiPdu::new(0x01);
+        command.header_mut()[1] = 0xC0; // Final + read.
+        command.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
+        command.header_mut()[20..24].copy_from_slice(&36_u32.to_be_bytes());
+        command.header_mut()[24..28].copy_from_slice(&11_u32.to_be_bytes());
+        let mut cdb = [0_u8; 16];
+        cdb[0] = 0x12;
+        cdb[4] = 36;
+        command.header_mut()[32..48].copy_from_slice(&cdb);
+        client.write_all(&command.encode().expect("encode SCSI command")).expect("send SCSI command");
+
+        let data_in = read_pdu(&mut client);
+        assert_eq!(data_in.header()[0], 0x25);
+        assert_eq!(data_in.header()[1] & 0x81, 0x81);
+        assert_eq!(&data_in.data_segment()[8..16], b"RUSTDISK");
+
+        let mut logout = IscsiPdu::new(0x06);
+        logout.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
+        client.write_all(&logout.encode().expect("encode logout")).expect("send logout");
+        assert_eq!(read_pdu(&mut client).header()[0], 0x26);
+
+        server.join().expect("server thread").expect("serve connection");
+    }
+}
