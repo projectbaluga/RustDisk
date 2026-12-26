@@ -133,9 +133,8 @@ pub fn decode_pdu(
     let mut header = [0_u8; BHS_LENGTH];
     header.copy_from_slice(&input[..BHS_LENGTH]);
     let additional_header_length = usize::from(header[4]) * 4;
-    let data_length = (usize::from(header[5]) << 16)
-        | (usize::from(header[6]) << 8)
-        | usize::from(header[7]);
+    let data_length =
+        (usize::from(header[5]) << 16) | (usize::from(header[6]) << 8) | usize::from(header[7]);
 
     if data_length > maximum_data_segment_length {
         return Err(PduError::ReceiveLimitExceeded {
@@ -157,7 +156,10 @@ pub fn decode_pdu(
     let ahs_start = BHS_LENGTH;
     let data_start = ahs_start + additional_header_length;
     let padding_start = data_start + data_length;
-    if input[padding_start..total_length].iter().any(|byte| *byte != 0) {
+    if input[padding_start..total_length]
+        .iter()
+        .any(|byte| *byte != 0)
+    {
         return Err(PduError::InvalidPadding);
     }
 
@@ -187,8 +189,9 @@ mod tests {
         pdu.set_data_segment(vec![9, 8, 7, 6, 5]);
 
         let encoded = pdu.encode().expect("encode PDU");
-        let (decoded, consumed) =
-            decode_pdu(&encoded, 1024).expect("decode PDU").expect("complete PDU");
+        let (decoded, consumed) = decode_pdu(&encoded, 1024)
+            .expect("decode PDU")
+            .expect("complete PDU");
 
         assert_eq!(decoded.header()[0], 0x01);
         assert_eq!(decoded.header()[1], 0x80);
@@ -215,13 +218,13 @@ mod tests {
         let second = second_pdu.encode().expect("encode second");
         let stream = [first.as_slice(), second.as_slice()].concat();
 
-        let (decoded_first, first_length) =
-            decode_pdu(&stream, 1024).expect("decode first").expect("first complete");
+        let (decoded_first, first_length) = decode_pdu(&stream, 1024)
+            .expect("decode first")
+            .expect("first complete");
         assert_eq!(decoded_first.header()[0], 0x00);
-        let (decoded_second, second_length) =
-            decode_pdu(&stream[first_length..], 1024)
-                .expect("decode second")
-                .expect("second complete");
+        let (decoded_second, second_length) = decode_pdu(&stream[first_length..], 1024)
+            .expect("decode second")
+            .expect("second complete");
         assert_eq!(decoded_second.data_segment(), &[0xAB; 3]);
         assert_eq!(first_length + second_length, stream.len());
     }
