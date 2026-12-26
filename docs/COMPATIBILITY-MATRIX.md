@@ -76,6 +76,10 @@ Do not use labels such as “all UEFI PCs supported” or “all Intel/Realtek N
 - **Unsupported:** intentionally out of scope or known not to work.
 - **Unknown:** not enough evidence.
 
-## 7. Release matrix policy
+## 7. CCBoot-derived server hardware profiles
+
+See [Reference Hardware Profiles](REFERENCE-HARDWARE-PROFILES.md) for CCBoot's published CPU/RAM/storage/network sizing examples and the proposed RustDisk test classes. The reference is not a RustDisk-certified minimum or performance guarantee. CCBoot's general RAM table and individual hardware examples do not perfectly align; preserve both as cited references and validate RustDisk independently.
+
+## 8. Release matrix policy
 
 Every release must update this file and attach its test evidence. A passing iPXE stage does not mean Windows OS boot is supported. A passing one-client boot does not imply multi-client capacity. A passing lab run does not imply Secure Boot compatibility.
