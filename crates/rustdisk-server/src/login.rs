@@ -253,6 +253,8 @@ impl LoginSession {
         validate_none_digest(parameters, "DataDigest")?;
         validate_numeric_parameter(parameters, "MaxConnections", 1)?;
         validate_numeric_parameter(parameters, "ErrorRecoveryLevel", 0)?;
+        validate_yes_parameter(parameters, "InitialR2T")?;
+        validate_yes_parameter(parameters, "ImmediateData")?;
 
         let initiator_max_recv = parameters
             .get("MaxRecvDataSegmentLength")
@@ -308,6 +310,19 @@ fn validate_none_digest(
         .is_some_and(|value| !offers(Some(value), "None"))
     {
         return Err(LoginError::UnsupportedDigest);
+    }
+    Ok(())
+}
+
+fn validate_yes_parameter(
+    parameters: &BTreeMap<String, String>,
+    key: &'static str,
+) -> Result<(), LoginError> {
+    if parameters
+        .get(key)
+        .is_some_and(|value| !value.eq_ignore_ascii_case("Yes"))
+    {
+        return Err(LoginError::InvalidParameter(key));
     }
     Ok(())
 }
@@ -466,6 +481,22 @@ mod tests {
             .handle_login_request(&request(1, 3, true, operational))
             .expect("operational stage");
         assert_eq!(session.initiator_max_recv_data_segment_length(), 1024);
+    }
+
+    #[test]
+    fn operational_stage_rejects_unsupported_data_transfer_negotiation() {
+        let mut session = session();
+        let security = security_text("iqn.2026-01.local.rustdisk:target0", "None");
+        session
+            .handle_login_request(&request(0, 1, true, &security))
+            .expect("security stage");
+        let operational =
+            "HeaderDigest=None\0DataDigest=None\0InitialR2T=No\0ImmediateData=Yes\0";
+        assert_eq!(
+            session.handle_login_request(&request(1, 3, true, operational)),
+            Err(LoginError::InvalidParameter("InitialR2T"))
+        );
+        assert_eq!(session.stage(), LoginStage::Operational);
     }
 
     #[test]
