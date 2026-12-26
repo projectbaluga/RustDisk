@@ -1,5 +1,6 @@
 //! RustDisk server-side target primitives.
 
+pub mod chap;
 pub mod clients;
 pub mod iscsi;
 pub mod iscsi_tcp;
