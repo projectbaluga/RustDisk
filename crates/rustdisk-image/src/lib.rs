@@ -1,7 +1,11 @@
 //! Read-only access to raw virtual-disk image files.
 //!
-//! This crate deliberately exposes no write API. It uses explicit-offset reads
-//! so concurrent callers do not share a mutable file cursor.
+//! Raw-image access and write-ahead journal format primitives.
+//!
+//! The image reader remains read-only. The journal module currently provides
+//! in-memory record framing and scanning only; it does not perform durable I/O.
+
+pub mod journal;
 
 use std::error::Error;
 use std::fmt;
