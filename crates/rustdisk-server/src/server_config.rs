@@ -395,10 +395,8 @@ overlay_mode = disposable
 
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let directory = std::env::temp_dir().join(format!(
-            "rustdisk-config-load-{}-{id}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("rustdisk-config-load-{}-{id}", std::process::id()));
         fs::create_dir(&directory).expect("create config directory");
         let config_path = directory.join("server.conf");
         fs::write(
