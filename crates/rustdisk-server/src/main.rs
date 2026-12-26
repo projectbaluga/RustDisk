@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use rustdisk_image::ReadOnlyRawImage;
 use rustdisk_image::cow::{CowDisk, OverlayMode};
+use rustdisk_server::chap::ChapSecret;
 use rustdisk_server::chap_vault::{ChapVaultError, WindowsChapCredentialVault};
 use rustdisk_server::iscsi_tcp::LoopbackIscsiListener;
 use rustdisk_server::login::LoginPolicy;
@@ -21,12 +22,16 @@ USAGE:
     rustdisk-server create-image <IMAGE_PATH> <SIZE_BYTES> [LOGICAL_BLOCK_SIZE]
     rustdisk-server validate-config <CONFIG_PATH>
     rustdisk-server serve-loopback-config <CONFIG_PATH>
+    rustdisk-server chap-provision-initiator <TARGET_IQN> <INITIATOR_IQN>
+    rustdisk-server chap-provision-target <TARGET_IQN>
 
 COMMANDS:
     inspect-image   Validate and display a raw disk image
     create-image    Create a new, zero-filled sparse raw disk image
-    validate-config Check config and base images without starting service
+    validate-config Check config, storage, and protected credentials
     serve-loopback-config  Serve configured clients on 127.0.0.1
+    chap-provision-initiator Generate and store a per-initiator CHAP secret
+    chap-provision-target Generate and store the target mutual-CHAP secret
 
 OPTIONS:
     --help          Print this help
@@ -64,6 +69,13 @@ enum Command {
     },
     ServeLoopbackConfig {
         path: PathBuf,
+    },
+    ChapProvisionInitiator {
+        target_name: String,
+        initiator_name: String,
+    },
+    ChapProvisionTarget {
+        target_name: String,
     },
 }
 
@@ -146,6 +158,30 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             Ok(Command::ServeLoopbackConfig {
                 path: PathBuf::from(path),
             })
+        }
+        "chap-provision-initiator" => {
+            let target_name = args
+                .next()
+                .ok_or_else(|| "chap-provision-initiator requires a target IQN".to_owned())?;
+            let initiator_name = args.next().ok_or_else(|| {
+                "chap-provision-initiator requires an initiator IQN".to_owned()
+            })?;
+            if args.next().is_some() {
+                return Err("too many arguments for chap-provision-initiator".to_owned());
+            }
+            Ok(Command::ChapProvisionInitiator {
+                target_name,
+                initiator_name,
+            })
+        }
+        "chap-provision-target" => {
+            let target_name = args
+                .next()
+                .ok_or_else(|| "chap-provision-target requires a target IQN".to_owned())?;
+            if args.next().is_some() {
+                return Err("too many arguments for chap-provision-target".to_owned());
+            }
+            Ok(Command::ChapProvisionTarget { target_name })
         }
         "serve-loopback" => {
             let base_path = args
@@ -380,6 +416,36 @@ fn run(command: Command) -> Result<(), String> {
             );
             println!("Journal replay and overlay recovery are checked when each client connects.");
             println!("The service remains loopback-only.");
+            Ok(())
+        }
+        Command::ChapProvisionInitiator {
+            target_name,
+            initiator_name,
+        } => {
+            let secret = ChapSecret::generate()
+                .map_err(|error| format!("could not generate CHAP secret: {error}"))?;
+            WindowsChapCredentialVault::new()
+                .store_initiator_secret(&target_name, &initiator_name, &secret)
+                .map_err(|error| format!("could not store initiator credential: {error}"))?;
+            println!("Stored the initiator CHAP credential in this Windows user's Credential Manager.");
+            println!("Target: {target_name}");
+            println!("Initiator: {initiator_name}");
+            println!("One-time CHAP secret (128-bit, shown once): {}", secret.expose_once());
+            println!("Enter this value in the initiator's CHAP secret field using a secure local session.");
+            println!("Run the RustDisk service under the same Windows account that owns this credential.");
+            Ok(())
+        }
+        Command::ChapProvisionTarget { target_name } => {
+            let secret = ChapSecret::generate()
+                .map_err(|error| format!("could not generate target CHAP secret: {error}"))?;
+            WindowsChapCredentialVault::new()
+                .store_target_secret(&target_name, &secret)
+                .map_err(|error| format!("could not store target credential: {error}"))?;
+            println!("Stored the mutual-CHAP target credential in this Windows user's Credential Manager.");
+            println!("Target: {target_name}");
+            println!("One-time target secret (128-bit, shown once): {}", secret.expose_once());
+            println!("Provision this value as the initiator's target-authentication secret.");
+            println!("Run the RustDisk service under the same Windows account that owns this credential.");
             Ok(())
         }
         Command::ServeLoopbackConfig { path } => {
@@ -619,6 +685,54 @@ mod tests {
                 path: PathBuf::from("rustdisk-server.conf"),
             })
         );
+    }
+
+    #[test]
+    fn parses_chap_initiator_provisioning_command() {
+        assert_eq!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "chap-provision-initiator",
+                "iqn.rustdisk:target0",
+                "iqn.rustdisk:pc01"
+            ])),
+            Ok(Command::ChapProvisionInitiator {
+                target_name: "iqn.rustdisk:target0".to_owned(),
+                initiator_name: "iqn.rustdisk:pc01".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_chap_target_provisioning_command() {
+        assert_eq!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "chap-provision-target",
+                "iqn.rustdisk:target0"
+            ])),
+            Ok(Command::ChapProvisionTarget {
+                target_name: "iqn.rustdisk:target0".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_chap_provisioning_with_missing_or_extra_arguments() {
+        assert!(parse_args(args(&["rustdisk-server", "chap-provision-initiator"])).is_err());
+        assert!(parse_args(args(&[
+            "rustdisk-server",
+            "chap-provision-initiator",
+            "iqn.rustdisk:target0"
+        ]))
+        .is_err());
+        assert!(parse_args(args(&[
+            "rustdisk-server",
+            "chap-provision-target",
+            "iqn.rustdisk:target0",
+            "extra"
+        ]))
+        .is_err());
     }
 
     #[test]
