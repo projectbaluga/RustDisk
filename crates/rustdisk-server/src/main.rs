@@ -2,12 +2,14 @@ use std::env;
 use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use rustdisk_image::ReadOnlyRawImage;
 use rustdisk_image::cow::{CowDisk, OverlayMode};
 use rustdisk_server::iscsi_tcp::LoopbackIscsiListener;
 use rustdisk_server::login::LoginPolicy;
 use rustdisk_server::scsi::ScsiTarget;
+use rustdisk_server::server_config::ServerConfig;
 
 const USAGE: &str = "RustDisk server
 
@@ -16,17 +18,22 @@ USAGE:
     rustdisk-server --version
     rustdisk-server inspect-image <IMAGE_PATH> [LOGICAL_BLOCK_SIZE]
     rustdisk-server create-image <IMAGE_PATH> <SIZE_BYTES> [LOGICAL_BLOCK_SIZE]
+    rustdisk-server serve-loopback-config <CONFIG_PATH>
 
 COMMANDS:
     inspect-image   Validate and display a raw disk image
     create-image    Create a new, zero-filled sparse raw disk image
+    serve-loopback-config  Serve configured clients on 127.0.0.1
 
 OPTIONS:
     --help          Print this help
     --version       Print version
 
 LOGICAL_BLOCK_SIZE defaults to 512 bytes. Image creation never overwrites an
-existing path. serve-loopback is an unauthenticated local development mode bound to 127.0.0.1 only; it accepts one session and is not suitable for LAN use.";
+existing path. Both iSCSI commands are unauthenticated development modes bound
+to 127.0.0.1 only and are not suitable for LAN use. serve-loopback accepts one
+session; serve-loopback-config loads per-initiator overlays and accepts up to
+32 concurrent sessions. See docs/server-config.md for the config format.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -48,6 +55,9 @@ enum Command {
         target_name: String,
         port: u16,
         logical_block_size: u32,
+    },
+    ServeLoopbackConfig {
+        path: PathBuf,
     },
 }
 
@@ -107,6 +117,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 path: PathBuf::from(path),
                 size_bytes,
                 logical_block_size,
+            })
+        }
+        "serve-loopback-config" => {
+            let path = args
+                .next()
+                .ok_or_else(|| "serve-loopback-config requires a config file path".to_owned())?;
+            if args.next().is_some() {
+                return Err("too many arguments for serve-loopback-config".to_owned());
+            }
+            Ok(Command::ServeLoopbackConfig {
+                path: PathBuf::from(path),
             })
         }
         "serve-loopback" => {
@@ -218,6 +239,35 @@ fn run(command: Command) -> Result<(), String> {
             println!("Existing files are never overwritten.");
             Ok(())
         }
+        Command::ServeLoopbackConfig { path } => {
+            let config = ServerConfig::load(&path)
+                .map_err(|error| format!("could not load {}: {error}", path.display()))?;
+            let registry = Arc::new(
+                config
+                    .client_registry()
+                    .map_err(|error| format!("invalid client registry: {error}"))?,
+            );
+            let listener = LoopbackIscsiListener::bind(config.port)
+                .map_err(|error| format!("could not bind loopback iSCSI listener: {error}"))?;
+            let address = listener
+                .local_addr()
+                .map_err(|error| format!("could not inspect listener address: {error}"))?;
+            println!("RustDisk multi-client iSCSI service listening on {address}");
+            println!("Target: {}", config.target_name);
+            println!("Configured clients: {}", registry.len());
+            println!("Concurrent session limit: 32");
+            println!("Access: unauthenticated loopback only; not suitable for LAN use.");
+            listener
+                .serve_forever_with_registry(
+                    LoginPolicy {
+                        target_name: config.target_name,
+                        max_recv_data_segment_length: config.max_recv_data_segment_length,
+                        allow_unauthenticated_loopback: true,
+                    },
+                    registry,
+                )
+                .map_err(|error| format!("iSCSI service failed: {error}"))
+        }
         Command::ServeLoopback {
             base_path,
             overlay_path,
@@ -326,6 +376,20 @@ mod tests {
                 path: PathBuf::from("new.img"),
                 size_bytes: 1_048_576,
                 logical_block_size: 4096,
+            })
+        );
+    }
+
+    #[test]
+    fn parses_multi_client_config_command() {
+        assert_eq!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "serve-loopback-config",
+                "rustdisk-server.conf"
+            ])),
+            Ok(Command::ServeLoopbackConfig {
+                path: PathBuf::from("rustdisk-server.conf"),
             })
         );
     }
