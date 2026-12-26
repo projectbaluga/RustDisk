@@ -314,7 +314,7 @@ impl Drop for FileTransactionJournal {
             .state
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = FileExt::unlock(&state.file);
+        let _ = Fs2FileExt::unlock(&state.file);
     }
 }
 
