@@ -26,9 +26,9 @@ Authenticate initiators where supported. Use VLAN/firewall segmentation. Enforce
 Elevate only for operations that require it. Run service with least privileges compatible with networking/storage. Restrict image/overlay/key/config ACLs. Protect binaries and updates. Document firewall ports. Avoid broad antivirus exclusions.
 
 ## Authentication and encryption
-Management authentication and iSCSI authentication are separate. CHAP authenticates an iSCSI initiator but does not encrypt the data stream.
+Management authentication and iSCSI authentication are separate. RustDisk now has a loopback-only CHAP-MD5 login prototype with one-way and mutual authentication, an in-memory exact-InitiatorName credential map, OS CSPRNG-generated 128-bit challenge/secret helpers, constant-time response comparison, and zeroization for in-memory secret objects. It is not yet an operational credential provider: persistent credential storage is not implemented, the normal CLI is not wired to CHAP, target ACL enforcement is not complete, and the listener remains loopback-only. CHAP authenticates an iSCSI initiator but does not encrypt the data stream.
 
-Never store plaintext passwords in config/database/logs/scripts. Use established password hashing for local credentials; choose parameters during implementation review. Use TLS for management. If iSCSI confidentiality is required, evaluate network-layer protection such as IPsec or a controlled storage VLAN; do not describe CHAP as encryption.
+Never store plaintext passwords or CHAP secrets in config/database/logs/scripts. The current in-memory CHAP store is for prototype/testing only and is not persisted. Before production integration, use a protected OS credential provider (Windows DPAPI or an equivalent credential vault), define secure provisioning/rotation/ACL behavior, and ensure secrets never appear in diagnostics. Use established password hashing for local credentials; choose parameters during implementation review. Use TLS for management. If iSCSI confidentiality is required, evaluate network-layer protection such as IPsec or a controlled storage VLAN; do not describe CHAP as encryption.
 
 ## Initial roles
 - Owner: full user, service, storage and recovery authority
@@ -51,7 +51,7 @@ Pin dependencies; review lockfile changes; run advisory/license inventory; inspe
 Never log passwords, tokens, CHAP secrets, private keys, or sensitive boot scripts. Minimize/redact client identifiers in diagnostics. Rotate logs and restrict access. Treat logs/dumps as sensitive.
 
 ## Security tests
-Authentication bypass, role escalation, session/CSRF, unauthorized initiator/LUN, DHCP spoof/conflict, malformed protocol fuzzing, path traversal, cross-client overlay isolation, Windows ACL/privilege, secret redaction, dependency and artifact verification.
+Authentication bypass, CHAP wrong-secret/unknown-initiator/mutual-authentication failures, challenge replay, role separation, target/LUN ACL, protected credential storage/rotation, role escalation, session/CSRF, DHCP spoof/conflict, malformed protocol fuzzing, path traversal, cross-client overlay isolation, Windows ACL/privilege, secret redaction, dependency and artifact verification.
 
 ## Release gate
 No production release with unresolved critical/high issue enabling remote compromise, unauthorized access, cross-client exposure, base-image modification, or silent data loss.
