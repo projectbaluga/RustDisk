@@ -82,6 +82,7 @@ pub struct CowDisk {
     overlay_path: PathBuf,
     journal_path: PathBuf,
     block_size: usize,
+    logical_block_size_bytes: u32,
     capacity_blocks: u64,
     modified_blocks: HashSet<u64>,
     mode: OverlayMode,
@@ -163,6 +164,7 @@ impl CowDisk {
             overlay_path,
             journal_path,
             block_size,
+            logical_block_size_bytes,
             capacity_blocks,
             modified_blocks,
             mode,
@@ -178,7 +180,7 @@ impl CowDisk {
     /// Returns the logical block size in bytes.
     #[must_use]
     pub const fn logical_block_size_bytes(&self) -> u32 {
-        self.block_size as u32
+        self.logical_block_size_bytes
     }
 
     /// Reads blocks from this client view, falling back to the shared base.
