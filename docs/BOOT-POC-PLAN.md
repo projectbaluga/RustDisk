@@ -36,7 +36,13 @@ Use a dedicated isolated VLAN/switch. Do not enable RustDisk DHCP on a productio
 - Local recovery media for client
 - Packet capture capability
 
-## 5. Experiment stages
+## 5. Reference test hardware profiles
+
+Use docs/REFERENCE-HARDWARE-PROFILES.md as the default planning baseline rather than asking the project owner to supply a new hardware specification. For the first PoC, select the small 0–20 client class as the reference profile: 32 GB server RAM, a modern multi-core desktop/server-class CPU, separate OS/image/write-back storage where available, and a wired 10GbE server uplink reference. Use a PXE-capable UEFI client with wired 1GbE or faster. This is a CCBoot-derived test profile, not a RustDisk minimum or certified configuration.
+
+For subsequent scale tests, use the documented 20–30, 30–60, 60–100 and 100–200 client profiles. Exact drive models in CCBoot examples are illustrative, not mandatory. Record any deviation from the reference profile and measure actual throughput/latency.
+
+## 6. Experiment stages
 
 ### A — Firmware and PXE
 1. Record UEFI firmware/network stack settings.
@@ -89,11 +95,11 @@ Repeat successful flow on at least one additional NIC/motherboard family. Record
 
 Pass: MVP compatibility profile is explicit and repeatable; do not claim universal UEFI/NIC support.
 
-## 6. Evidence per run
+## 7. Evidence per run
 
 Record date/build/commit; server OS build, CPU/RAM, storage model/firmware/filesystem; client motherboard/UEFI, NIC/firmware/driver; boot mode/Secure Boot; DHCP mode and packet capture; iPXE hash and artifact-license report; target IQN/LUN/sector size/negotiated parameters; iBFT availability and sanitized fields; Windows build and boot drivers; stage timestamps/results; error codes/logs/recovery; base checksum before/after.
 
-## 7. Go/no-go criteria
+## 8. Go/no-go criteria
 
 **GO:** Physical Windows 11 client reliably completes boot, read/write, and repeat reboot tests with intended image/overlay workflow.
 
@@ -101,6 +107,6 @@ Record date/build/commit; server OS build, CPU/RAM, storage model/firmware/files
 
 **NO-GO / architecture review:** Windows cannot continue after iPXE/iBFT handoff, requires unsupported legacy components, or cannot meet durability/recovery. Pause broad feature work and investigate supported alternatives such as NIC/HBA firmware iSCSI boot. Do not automatically start a custom Windows kernel driver effort.
 
-## 8. Deliverable
+## 9. Deliverable
 
 Signed-off POC report with packet captures, sanitized logs, hardware matrix, boot-stage results, storage validation, and explicit decision.
