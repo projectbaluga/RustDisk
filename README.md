@@ -114,6 +114,7 @@ Run the server CLI:
     cargo run -p rustdisk-server -- create-image ./images/lab.img 10737418240 512
     cargo run -p rustdisk-server -- inspect-image ./images/lab.img
     cargo run -p rustdisk-server -- serve-loopback ./images/base.img ./overlays/client0.img ./overlays/client0.journal iqn.2026-01.local.rustdisk:client0 3260 512
+    cargo run -p rustdisk-server -- validate-config ./rustdisk-server.conf
     cargo run -p rustdisk-server -- serve-loopback-config ./rustdisk-server.conf
 
 The multi-client config format and a complete settings reference are documented in [server configuration](docs/server-config.md). Image creation uses exclusive file creation and refuses to overwrite an existing path. The requested capacity must be positive and aligned to the selected logical block size. `serve-loopback` accepts one session on IPv4 loopback only and exits after disconnect. Passing CI validates the code and tests included in the prototype; it does not validate LAN deployment, full iSCSI interoperability, PXE/network boot, Windows boot, or power-loss durability.
