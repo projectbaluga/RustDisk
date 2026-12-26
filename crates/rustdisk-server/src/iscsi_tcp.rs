@@ -183,13 +183,42 @@ fn handle_scsi_command(
         return Ok(vec![pdu]);
     }
 
-    if !read || response.data.is_empty() {
+    if read {
+        if response.data.len() > expected_length {
+            let sense = encode_sense(ScsiSense {
+                key: 0x05,
+                asc: 0x24,
+                ascq: 0x00,
+            });
+            let mut pdu = scsi_response_pdu(request, 0x02, *stat_sn, next_cmd_sn);
+            pdu.set_data_segment(sense);
+            *stat_sn = stat_sn.wrapping_add(1);
+            return Ok(vec![pdu]);
+        }
+        if response.data.is_empty() {
+            let mut pdu = scsi_response_pdu(request, 0x00, *stat_sn, next_cmd_sn);
+            if expected_length > 0 {
+                pdu.header_mut()[1] |= 0x02;
+                pdu.header_mut()[44..48].copy_from_slice(
+                    &u32::try_from(expected_length)
+                        .map_err(|_| IscsiTcpError::SequenceOverflow)?
+                        .to_be_bytes(),
+                );
+            }
+            *stat_sn = stat_sn.wrapping_add(1);
+            return Ok(vec![pdu]);
+        }
+    } else if !response.data.is_empty() {
+        let pdu = scsi_response_pdu(request, 0x02, *stat_sn, next_cmd_sn);
+        *stat_sn = stat_sn.wrapping_add(1);
+        return Ok(vec![pdu]);
+    } else {
         let pdu = scsi_response_pdu(request, 0x00, *stat_sn, next_cmd_sn);
         *stat_sn = stat_sn.wrapping_add(1);
         return Ok(vec![pdu]);
     }
 
-    let data = &response.data[..response.data.len().min(expected_length)];
+    let data = &response.data;
     let residual = expected_length.saturating_sub(data.len());
     let mut pdus = Vec::new();
     let mut offset = 0_usize;
@@ -482,6 +511,41 @@ mod tests {
         assert_eq!(data_in.header()[0], 0x25);
         assert_eq!(data_in.header()[1] & 0x81, 0x81);
         assert_eq!(&data_in.data_segment()[8..16], b"RUSTDISK");
+
+        let mut write_command = IscsiPdu::new(0x01);
+        write_command.header_mut()[1] = 0xA0; // Final + write.
+        write_command.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
+        write_command.header_mut()[20..24].copy_from_slice(&512_u32.to_be_bytes());
+        write_command.header_mut()[24..28].copy_from_slice(&12_u32.to_be_bytes());
+        let mut write_cdb = [0_u8; 16];
+        write_cdb[0] = 0x2A;
+        write_cdb[5] = 2;
+        write_cdb[8] = 1;
+        write_command.header_mut()[32..48].copy_from_slice(&write_cdb);
+        write_command.set_data_segment(vec![0xA5; 512]);
+        client
+            .write_all(&write_command.encode().expect("encode WRITE command"))
+            .expect("send WRITE command");
+        let write_response = read_pdu(&mut client);
+        assert_eq!(write_response.header()[0], 0x21);
+        assert_eq!(write_response.header()[3], 0x00);
+
+        let mut read_command = IscsiPdu::new(0x01);
+        read_command.header_mut()[1] = 0xC0; // Final + read.
+        read_command.header_mut()[16..20].copy_from_slice(&13_u32.to_be_bytes());
+        read_command.header_mut()[20..24].copy_from_slice(&512_u32.to_be_bytes());
+        read_command.header_mut()[24..28].copy_from_slice(&13_u32.to_be_bytes());
+        let mut read_cdb = [0_u8; 16];
+        read_cdb[0] = 0x28;
+        read_cdb[5] = 2;
+        read_cdb[8] = 1;
+        read_command.header_mut()[32..48].copy_from_slice(&read_cdb);
+        client
+            .write_all(&read_command.encode().expect("encode READ command"))
+            .expect("send READ command");
+        let read_response = read_pdu(&mut client);
+        assert_eq!(read_response.header()[0], 0x25);
+        assert_eq!(read_response.data_segment(), vec![0xA5; 512]);
 
         let mut logout = IscsiPdu::new(0x06);
         logout.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
