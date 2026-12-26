@@ -1,0 +1,125 @@
+# RustDisk Master Roadmap
+
+Version 1.0 | Planning baseline | 2026-12-26
+
+## Product north star
+
+Build an independently engineered diskless computing platform that is measurably better than CCBoot in selected performance, reliability, security, scalability, and operability dimensions.
+
+End-to-end success means a supported physical client obtains PXE configuration, connects to a RustDisk remote disk, completes Windows boot, and performs isolated writes through a recoverable per-client overlay without changing the shared base image.
+
+**Critical warning:** an iPXE SAN login alone does not prove Windows can complete an iSCSI boot. Windows boot continuation, iBFT/SAN handoff, NIC driver availability, firmware behavior, and recovery must be physically demonstrated.
+
+## Non-negotiable principles
+
+1. Correctness and data integrity before speed.
+2. Shared base images are immutable for normal clients.
+3. Each client has an independent writable layer.
+4. Persistent and disposable behavior is explicit and testable.
+5. Acknowledged durable writes meet documented flush and ordering guarantees.
+6. Management and monitoring must not block the storage data path.
+7. Prefer open protocols; do not copy proprietary code or formats.
+8. Local and offline-capable operation; no mandatory cloud dependency.
+9. Windows 11 Pro x64 is the primary initial server-host target. Windows Server is optional.
+10. Performance claims require reproducible CCBoot comparisons.
+
+## Release strategy
+
+| Release | Intent | Exit outcome |
+|---|---|---|
+| Research prototypes | Retire critical unknowns | Physical Windows boot experiment, iSCSI experiment, crash-consistency experiment |
+| 0.1 MVP | First usable diskless workflow | Validated client boot path, protected base, isolated COW overlay, durable write-back, basic client administration |
+| 0.5 Beta | Complete core operations | Image lifecycle, cache, metrics, recovery tools, broader hardware validation |
+| 0.9 RC | Production qualification | Security review, stress/fault tests, installer/upgrade/restore qualification |
+| 1.0 Production | Supported stable product | Compatibility matrix, recovery evidence, benchmark report, support process |
+
+Versions are quality gates, not calendar promises.
+
+## Phase 0 — Product discovery and requirements
+Review CCBoot public docs and record edition/version/date. Separate facts, assumptions, unknowns, and proposals. Define target users, deployment topologies, client profiles, host/client OS matrix, PRD, SRS, architecture, threat model, test strategy, risk register, dependency/license audit, and benchmark method.
+
+**Deliverables:** PRD, SRS, competitive matrix, architecture baseline, ADRs, risk register, test plan.  
+**Exit:** Every P0 requirement has a verification method; critical unknowns have experiments and go/no-go criteria.
+
+## Phase 1 — Engineering foundation
+Create Rust workspace and module boundaries; formatting/lint/test/CI; config validation; structured logs; diagnostics; error taxonomy; Windows service install/start/stop; privilege/ACL/firewall design; graceful shutdown. Start as a modular monolith, not microservices.
+
+**Exit:** Clean build/tests; service installs, starts, reports health, shuts down safely, and rejects invalid config.
+
+## Phase 2 — PXE and network boot
+Capture DHCP/PXE behavior on isolated LAN. Implement/integrate explicit DHCP-server and ProxyDHCP modes. Serve first-stage iPXE by TFTP; evaluate HTTP for later assets. Generate per-client profiles. Validate UEFI x64 first; legacy BIOS later if required. Treat Secure Boot/signing as separate work.
+
+**Exit:** Physical clients obtain correct boot files/config without disrupting existing DHCP.
+
+## Phase 3 — iSCSI and Windows boot proof of concept
+Evaluate target implementations for protocol coverage, Windows support, code quality, maintenance, security, license. Test discovery/login, read/write, flush, task management, reconnect, authentication. Validate iPXE SAN and iBFT on exact Windows build and physical NICs. Test at least two NIC/motherboard families. Stop and reassess if Windows boot continuation is not viable.
+
+**Exit:** A physical Windows client completes the entire remote-disk boot and repeatable read/write/reboot tests.
+
+## Phase 4 — Virtual block and image foundation
+Start with raw image backing. Define capacity, logical sector size, alignment, bounds, discard. Separate block abstraction from Windows file I/O. Validate buffered/unbuffered and overlapped I/O, flush and sharing semantics. Add immutable image IDs/versions and validation.
+
+**Exit:** Reference read/write tests pass; bounds, alignment, flush, shutdown, and base protection pass.
+
+## Phase 5 — COW, write-back, and recovery
+Build per-client overlay and read resolution; transactional writes, journal, checksums, explicit flush semantics; persistent/disposable policies; reset, retention, quota, backup/export; full volume, short writes, flush failure, corruption, interrupted shutdown tests. Batching only if durability remains unchanged.
+
+**Exit:** Multiple clients share one immutable base with isolated writes; policies behave exactly; no acknowledged durable write lost in tested failure model.
+
+## Phase 6 — Client registry and operations
+Register clients by stable ID and approved MACs; assign image/target/boot profile/overlay policy; track boot stages, sessions and metrics; safe disconnect/reset/restart; audit destructive actions.
+
+**Exit:** Operators provision and manage clients without editing internal files.
+
+## Phase 7 — Performance and cache
+Establish uncached baseline. Add bounded server RAM read cache. Evaluate persistent NVMe cache only after invalidation/recovery rules. Optimize coalescing/scheduling/batching only from profiling. Cache keys include image version and overlay generation. Client RAM cache is a separate future integration.
+
+**Exit:** Repeatable improvement without data-integrity regression or unacceptable tail latency.
+
+## Phase 8 — Management API and dashboard
+Build local-first dashboard and versioned API; authentication/RBAC/audit; clients/images/targets/storage/cache/services/logs/alerts/metrics; async telemetry; sanitized diagnostics.
+
+**Exit:** Routine operations available via UI/API; privileged actions authorized and audited.
+
+## Phase 9 — Image lifecycle
+Add immutable versions, clone, snapshot, restore, branch-based maintenance, candidate validation, atomic promotion/rollback, active-session pinning, backup verification.
+
+**Exit:** Image updates can be validated/promoted/rolled back without changing active sessions unexpectedly.
+
+## Phase 10 — Advanced parity and differentiation
+Candidate features: shared game disks, personal disks, client-local write-back, Hybrid SSD deployment, hardware profiles, NIC/GPU compatibility workflows, multi-NIC, storage pools, client agent, domain integration, automation SDK. Each feature needs requirements, security review, and acceptance tests.
+
+## Phase 11 — Scale, replication, and HA
+Profile 10/25/50/100+ client workloads. Add bounded queues/resource limits/fair scheduling. Design replication and define ownership/fencing/split-brain prevention before failover. Test NIC/disk/process/host failures. Linux host support only after Windows core stabilizes.
+
+**Exit:** Deterministic failure behavior; no dual-writer overlay corruption.
+
+## Phase 12 — Production hardening
+Security and license review; signed releases; installer/upgrade/rollback/uninstall; ACL/firewall; backup/restore; soak/stress/fuzz/fault/compatibility/regression; publish support matrix, benchmark method, admin and troubleshooting guides.
+
+**Exit:** P0 requirements verified; no unresolved critical/high data-loss or remote-compromise issue; recovery, upgrade, restore drills pass.
+
+## Cross-phase quality gates
+Correctness, durability, security, performance, observability, compatibility, documentation, and licensing must be addressed in each phase.
+
+## Competitive measurement
+Use identical server/client hardware, firmware, OS image, NICs, switch, network, workload, cache state, and run duration. Repeat runs; report median and tail behavior. Measure PXE-to-bootloader, Windows boot, boot storms, random/sequential throughput, IOPS, p50/p95/p99 latency, CPU/RAM/client, network retransmits, cache hit ratio, write-back use, recovery time, and data correctness. No blanket superiority claim without dated reproducible results.
+
+## Critical risks
+
+| Risk | Earliest experiment |
+|---|---|
+| Windows iSCSI continuation | Physical UEFI client, exact Windows build, iBFT and NIC driver |
+| Host flush semantics | Windows file-I/O prototype and crash injection |
+| COW recovery | Fault at every transaction boundary |
+| DHCP conflicts | Isolated VLAN and ProxyDHCP-first |
+| Hardware support | At least two NIC/motherboard families |
+| Cache coherence | Versioned keys and invalidation tests |
+| Licensing | Audit dependencies and bundled boot artifacts |
+
+## Immediate order
+1. Review PRD/SRS/architecture.
+2. Plan physical Windows iSCSI boot proof.
+3. Select lab hardware and isolated test network.
+4. Audit iSCSI and bootloader candidates/licenses.
+5. Create Rust workspace and code CI after architecture decisions.

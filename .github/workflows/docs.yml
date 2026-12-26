@@ -1,0 +1,22 @@
+name: Documentation checks
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    name: Validate documentation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Check patch whitespace
+        run: git diff --check
+      - name: Validate relative Markdown links
+        run: python3 scripts/check_docs.py

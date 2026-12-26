@@ -1,0 +1,62 @@
+# Rust build output
+/target/
+**/target/
+
+# IDEs and editors
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.swp
+*.tmp
+
+# Windows build artifacts
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.dll
+*.exe
+*.msi
+*.msix
+*.appx
+*.appxbundle
+
+# Rust package artifacts
+*.crate
+# Commit Cargo.lock after the application workspace is created.
+
+# Local RustDisk data: never commit images, overlays or client data
+/data/
+/Data/
+/Images/
+/Overlays/
+/WriteBack/
+/Cache/
+/Backups/
+/Logs/
+*.rdi
+*.rdo
+*.vhd
+*.vhdx
+*.raw
+*.img
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.key
+secrets/
+local.settings.*
+
+# Test output
+/test-results/
+/coverage/
+*.profraw
