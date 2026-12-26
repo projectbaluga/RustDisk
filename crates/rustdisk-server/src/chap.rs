@@ -342,9 +342,9 @@ fn decode_hex_nibble(value: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CHAP_MD5_ALGORITHM, CHAP_SECRET_BYTES, ChapChallenge, ChapCredentialStore, ChapError,
-        ChapSecret, chap_md5_response, decode_binary_value, encode_binary_value,
-        verify_chap_response,
+        CHAP_MD5_ALGORITHM, CHAP_RESPONSE_BYTES, CHAP_SECRET_BYTES, ChapChallenge,
+        ChapCredentialStore, ChapError, ChapSecret, chap_md5_response, decode_binary_value,
+        encode_binary_value, verify_chap_response,
     };
 
     #[test]
