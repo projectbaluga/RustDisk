@@ -334,6 +334,30 @@ mod tests {
     }
 
     #[test]
+    fn prevents_two_simultaneous_targets_for_the_same_initiator() {
+        let files = Files::new();
+        let registry = ClientTargetRegistry::new([files.config(
+            "iqn.rustdisk:client-a",
+            files.overlay_a.clone(),
+            files.journal_a.clone(),
+        )])
+        .expect("create registry");
+
+        let first = registry
+            .open_target("iqn.rustdisk:client-a")
+            .expect("open first client session");
+        assert!(matches!(
+            registry.open_target("iqn.rustdisk:client-a"),
+            Err(ClientRegistryError::Disk(_))
+        ));
+
+        drop(first);
+        registry
+            .open_target("iqn.rustdisk:client-a")
+            .expect("reopen client after first session closes");
+    }
+
+    #[test]
     fn rejects_duplicate_initiator_names() {
         let files = Files::new();
         let registry = ClientTargetRegistry::new([
