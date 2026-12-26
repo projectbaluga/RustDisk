@@ -3,7 +3,11 @@ use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rustdisk_image::cow::{CowDisk, OverlayMode};
 use rustdisk_image::ReadOnlyRawImage;
+use rustdisk_server::iscsi_tcp::LoopbackIscsiListener;
+use rustdisk_server::login::LoginPolicy;
+use rustdisk_server::scsi::ScsiTarget;
 
 const USAGE: &str = "RustDisk server
 
@@ -22,7 +26,7 @@ OPTIONS:
     --version       Print version
 
 LOGICAL_BLOCK_SIZE defaults to 512 bytes. Image creation never overwrites an
-existing path. Inspection opens images read-only; no network services start.";
+existing path. serve-loopback is an unauthenticated local development mode bound to 127.0.0.1 only; it accepts one session and is not suitable for LAN use.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -35,6 +39,14 @@ enum Command {
     CreateImage {
         path: PathBuf,
         size_bytes: u64,
+        logical_block_size: u32,
+    },
+    ServeLoopback {
+        base_path: PathBuf,
+        overlay_path: PathBuf,
+        journal_path: PathBuf,
+        target_name: String,
+        port: u16,
         logical_block_size: u32,
     },
 }
@@ -94,6 +106,38 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             Ok(Command::CreateImage {
                 path: PathBuf::from(path),
                 size_bytes,
+                logical_block_size,
+            })
+        }
+        "serve-loopback" => {
+            let base_path = args
+                .next()
+                .ok_or_else(|| "serve-loopback requires a base image path".to_owned())?;
+            let overlay_path = args
+                .next()
+                .ok_or_else(|| "serve-loopback requires an overlay path".to_owned())?;
+            let journal_path = args
+                .next()
+                .ok_or_else(|| "serve-loopback requires a journal path".to_owned())?;
+            let target_name = args
+                .next()
+                .ok_or_else(|| "serve-loopback requires a target IQN".to_owned())?;
+            let port = args
+                .next()
+                .map(|value| value.parse::<u16>())
+                .transpose()
+                .map_err(|_| "port must be an integer from 0 to 65535".to_owned())?
+                .unwrap_or(3260);
+            let logical_block_size = parse_block_size(args.next())?;
+            if args.next().is_some() {
+                return Err("too many arguments for serve-loopback".to_owned());
+            }
+            Ok(Command::ServeLoopback {
+                base_path: PathBuf::from(base_path),
+                overlay_path: PathBuf::from(overlay_path),
+                journal_path: PathBuf::from(journal_path),
+                target_name,
+                port,
                 logical_block_size,
             })
         }
@@ -174,6 +218,45 @@ fn run(command: Command) -> Result<(), String> {
             println!("Existing files are never overwritten.");
             Ok(())
         }
+        Command::ServeLoopback {
+            base_path,
+            overlay_path,
+            journal_path,
+            target_name,
+            port,
+            logical_block_size,
+        } => {
+            let disk = CowDisk::open(
+                &base_path,
+                &overlay_path,
+                &journal_path,
+                logical_block_size,
+                OverlayMode::Persistent,
+            )
+            .map_err(|error| format!("could not open client overlay: {error}"))?;
+            let target = ScsiTarget::new(disk);
+            let listener = LoopbackIscsiListener::bind(port)
+                .map_err(|error| format!("could not bind loopback iSCSI listener: {error}"))?;
+            let address = listener
+                .local_addr()
+                .map_err(|error| format!("could not inspect listener address: {error}"))?;
+            println!("RustDisk iSCSI target listening on {address}");
+            println!("Target: {target_name}");
+            println!("Access: unauthenticated loopback only; one session");
+            println!("This development mode is not suitable for LAN exposure.");
+            listener
+                .serve_next(
+                    target,
+                    LoginPolicy {
+                        target_name,
+                        max_recv_data_segment_length: 256 * 1024,
+                        allow_unauthenticated_loopback: true,
+                    },
+                )
+                .map_err(|error| format!("iSCSI session failed: {error}"))?;
+            println!("iSCSI session closed.");
+            Ok(())
+        }
     }
 }
 
@@ -242,6 +325,30 @@ mod tests {
             Ok(Command::CreateImage {
                 path: PathBuf::from("new.img"),
                 size_bytes: 1_048_576,
+                logical_block_size: 4096,
+            })
+        );
+    }
+
+    #[test]
+    fn parses_loopback_target_command() {
+        assert_eq!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "serve-loopback",
+                "base.img",
+                "client.overlay",
+                "client.journal",
+                "iqn.2026-01.local.rustdisk:client0",
+                "3260",
+                "4096",
+            ])),
+            Ok(Command::ServeLoopback {
+                base_path: PathBuf::from("base.img"),
+                overlay_path: PathBuf::from("client.overlay"),
+                journal_path: PathBuf::from("client.journal"),
+                target_name: "iqn.2026-01.local.rustdisk:client0".to_owned(),
+                port: 3260,
                 logical_block_size: 4096,
             })
         );
