@@ -248,6 +248,30 @@ mod tests {
     }
 
     #[test]
+    fn creates_zero_filled_image_without_overwriting_existing_files() {
+        use super::create_image;
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rustdisk-create-image-{}-{id}.img",
+            std::process::id()
+        ));
+
+        create_image(&path, 4096).expect("create image");
+        assert_eq!(fs::metadata(&path).expect("image metadata").len(), 4096);
+        assert_eq!(fs::read(&path).expect("read sparse image"), vec![0; 4096]);
+
+        let overwrite = create_image(&path, 8192);
+        assert!(overwrite.is_err());
+        assert_eq!(fs::metadata(&path).expect("preserved metadata").len(), 4096);
+
+        fs::remove_file(path).expect("remove image");
+    }
+
+    #[test]
     fn rejects_zero_image_size() {
         assert!(parse_args(args(&[
             "rustdisk-server",
