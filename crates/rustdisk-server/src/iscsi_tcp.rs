@@ -1442,9 +1442,8 @@ mod tests {
         };
 
         let server = thread::spawn(move || {
-            listener.serve_next_with_chap_target_factory(policy, authentication, move |_| {
-                Ok(target)
-            })
+            listener
+                .serve_next_with_chap_target_factory(policy, authentication, move |_| Ok(target))
         });
         let mut client = TcpStream::connect(address).expect("connect to loopback target");
         client
@@ -1462,7 +1461,8 @@ mod tests {
         let method_response = read_pdu(&mut client);
         assert_eq!(method_response.header()[0], 0x23);
         assert_eq!(method_response.header()[1] & 0x80, 0);
-        let method_text = std::str::from_utf8(method_response.data_segment()).expect("UTF-8 CHAP method");
+        let method_text =
+            std::str::from_utf8(method_response.data_segment()).expect("UTF-8 CHAP method");
         assert!(method_text.contains("AuthMethod=CHAP\0"));
 
         let mut algorithm = IscsiPdu::new(0x03);
