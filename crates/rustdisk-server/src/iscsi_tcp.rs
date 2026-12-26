@@ -7,6 +7,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::iscsi::{IscsiPdu, IscsiStreamDecoder, PduError};
 use crate::login::{LoginError, LoginPolicy, LoginSession};
@@ -15,6 +16,7 @@ use crate::scsi::{ScsiResponse, ScsiSense, ScsiStatus, ScsiTarget};
 const READ_BUFFER_BYTES: usize = 16 * 1024;
 const MAX_DATA_SEGMENT_LENGTH: usize = 256 * 1024;
 const MAX_FIRST_BURST_LENGTH: usize = 64 * 1024;
+const MAX_CONCURRENT_SESSIONS: usize = 32;
 
 /// Loopback-only iSCSI TCP listener.
 pub struct LoopbackIscsiListener {
@@ -44,6 +46,43 @@ impl LoopbackIscsiListener {
         serve_connection(stream, target, policy)
     }
 
+    /// Runs the loopback service and handles up to 32 client sessions concurrently.
+    ///
+    /// Every accepted connection receives its own worker and initiator-specific
+    /// SCSI target. A repeated InitiatorName cannot share an active overlay
+    /// because the client journal is locked for the target's lifetime.
+    pub fn serve_forever_with_registry(
+        &self,
+        policy: LoginPolicy,
+        registry: Arc<crate::clients::ClientTargetRegistry>,
+    ) -> Result<(), IscsiTcpError> {
+        let active_sessions = Arc::new(ActiveSessionCounter::default());
+        loop {
+            let reservation = ActiveSessionGuard::acquire(Arc::clone(&active_sessions));
+            let (stream, _) = self.listener.accept()?;
+            let session_policy = policy.clone();
+            let session_registry = Arc::clone(&registry);
+
+            std::thread::Builder::new()
+                .name("rustdisk-iscsi-session".to_owned())
+                .spawn(move || {
+                    let _reservation = reservation;
+                    let result = serve_connection_with_target_factory(
+                        stream,
+                        session_policy,
+                        move |initiator_name| {
+                            session_registry.open_target(initiator_name).map_err(|error| {
+                                IscsiTcpError::TargetInitialization(error.to_string())
+                            })
+                        },
+                    );
+                    if let Err(error) = result {
+                        eprintln!("RustDisk iSCSI session ended: {error}");
+                    }
+                })?;
+        }
+    }
+
     /// Accepts one client and opens the overlay configured for its InitiatorName.
     pub fn serve_next_with_registry(
         &self,
@@ -69,6 +108,46 @@ impl LoopbackIscsiListener {
     {
         let (stream, _) = self.listener.accept()?;
         serve_connection_with_target_factory(stream, policy, target_factory)
+    }
+}
+
+#[derive(Default)]
+struct ActiveSessionCounter {
+    active: Mutex<usize>,
+    available: Condvar,
+}
+
+struct ActiveSessionGuard {
+    counter: Arc<ActiveSessionCounter>,
+}
+
+impl ActiveSessionGuard {
+    fn acquire(counter: Arc<ActiveSessionCounter>) -> Self {
+        let mut active = counter
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *active >= MAX_CONCURRENT_SESSIONS {
+            active = counter
+                .available
+                .wait(active)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *active += 1;
+        drop(active);
+        Self { counter }
+    }
+}
+
+impl Drop for ActiveSessionGuard {
+    fn drop(&mut self) {
+        let mut active = self
+            .counter
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *active = active.saturating_sub(1);
+        self.counter.available.notify_one();
     }
 }
 
