@@ -54,7 +54,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Read-only raw-image reader | Implemented in rustdisk-image; Windows and Ubuntu CI passed |
 | iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
 | Dependency/license audit and compatibility matrix | Drafted |
-| Minimal Rust workspace | Created |
+| Minimal Rust workspace | Created |\n| Server CLI help/version and raw-image inspection | Implemented; Windows and Ubuntu CI pending |
 | Scaffold CI (Windows and Ubuntu) | Passed |
 | Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
@@ -65,7 +65,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable remains a scaffold. It does not start network or storage services; the image reader is currently a library component only.
+The server executable now provides a working read-only `inspect-image` command and version/help output. Network services, writable backing-image I/O, and client boot are not yet implemented.
 
 ## Documentation
 
@@ -101,7 +101,7 @@ Build and test with the pinned stable Rust toolchain:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
-Run the current scaffold:
+Run the server CLI:
 
     cargo run -p rustdisk-server
 

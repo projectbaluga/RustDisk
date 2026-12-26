@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 rustdisk-core = { path = "../rustdisk-core" }
+rustdisk-image = { path = "../rustdisk-image" }
 
 [lints]
 workspace = true

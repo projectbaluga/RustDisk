@@ -35,6 +35,7 @@ name = "rustdisk-server"
 version = "0.1.0"
 dependencies = [
  "rustdisk-core",
+ "rustdisk-image",
 ]
 
 [[package]]
