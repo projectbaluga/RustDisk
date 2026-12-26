@@ -321,19 +321,18 @@ impl FileTransactionJournal {
             .open(path)
             .map_err(transaction_io_error)?;
         file.try_lock_exclusive().map_err(|error| {
-            let lock_contended = error.kind() == std::io::ErrorKind::WouldBlock
-                || {
-                    #[cfg(windows)]
-                    {
-                        // LockFileEx reports ERROR_LOCK_VIOLATION (33) when
-                        // another process owns the requested byte range.
-                        error.raw_os_error() == Some(33)
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        false
-                    }
-                };
+            let lock_contended = error.kind() == std::io::ErrorKind::WouldBlock || {
+                #[cfg(windows)]
+                {
+                    // LockFileEx reports ERROR_LOCK_VIOLATION (33) when
+                    // another process owns the requested byte range.
+                    error.raw_os_error() == Some(33)
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            };
             if lock_contended {
                 TransactionError::Locked
             } else {
