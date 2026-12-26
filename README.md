@@ -60,7 +60,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Scaffold CI (Windows and Ubuntu) | Passed |
 | Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
-| iSCSI PDU framing | Initial bounded BHS/AHS/data-segment encoder and stream decoder; no digest negotiation or session state |\n| iSCSI target transport and sessions | Not implemented |
+| iSCSI PDU framing | Bounded BHS/AHS/data-segment encoder plus incremental decoder for fragmented/coalesced TCP reads; no digest negotiation or session state |\n| iSCSI target transport and sessions | Not implemented |
 | SCSI command processor | Initial subset implemented: TEST UNIT READY, standard INQUIRY, REQUEST SENSE, READ CAPACITY(10/16), READ/WRITE(10/16), SYNCHRONIZE CACHE(10/16); 16 MiB command transfer cap; Windows and Ubuntu CI passed |
 | Journal-backed writable raw-image API | Implemented; Windows and Ubuntu CI passed |
 | Per-client copy-on-write overlay | Implemented prototype: immutable base reads, independent overlay+journal, persistent/disposable modes; Windows and Ubuntu CI passed |
