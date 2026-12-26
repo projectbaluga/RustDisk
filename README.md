@@ -53,6 +53,8 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
 | Dependency/license audit and compatibility matrix | Drafted |
 | Minimal Rust workspace | Created |
+| Scaffold CI (Windows and Ubuntu) | Passed |
+| Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
 | iSCSI target | Not implemented |
 | Virtual block storage | Not implemented |
@@ -100,7 +102,7 @@ Run the scaffold:
 
     cargo run -p rustdisk-server
 
-The GitHub Actions workflow checks Linux and Windows. A green scaffold build does not validate PXE, iSCSI, Windows boot, or storage durability.
+The GitHub Actions workflow has passed on Windows and Ubuntu for the current scaffold. This does not validate PXE, iSCSI, Windows boot, or storage durability.
 
 ## Architecture principles
 

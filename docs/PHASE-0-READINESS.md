@@ -1,10 +1,10 @@
 # RustDisk Phase 0 Readiness and Open Decisions
 
-Version 0.1 | Snapshot: 2026-12-26
+Version 0.2 | Snapshot: 2026-12-26
 
 ## 1. Purpose
 
-Track whether RustDisk is ready to move from planning into subsystem implementation. Documentation completion is not the same as technical feasibility. Phase 0 closes only when all critical unknowns have owners, tests, and decisions.
+Track whether RustDisk is ready to move from planning into subsystem implementation. Documentation completion is not the same as technical feasibility. Phase 0 closes only when critical unknowns have owners, tests, and decisions.
 
 ## 2. Work completed in repository
 
@@ -23,19 +23,20 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 | Quality assurance | Test strategy | Draft committed |
 | Architecture governance | ADRs | Initial decisions committed |
 | Build foundation | Minimal Cargo workspace | Created |
-| CI | Windows/Linux Rust checks and docs checks | Configured; first run pending |
+| Rust CI | Windows and Ubuntu checks | Passed |
+| Documentation CI | Whitespace and relative-link checks | Passed |
 
 ## 3. Current truth
 
 - The workspace contains only a shared core crate and a placeholder server executable.
-- There are no third-party Rust dependencies in the workspace.
+- There are no third-party Rust runtime dependencies in the workspace.
 - No DHCP, ProxyDHCP, TFTP, iPXE control, iSCSI target, SCSI block service, virtual disk engine, COW overlay, write-back journal, dashboard, or Windows service is implemented.
 - No physical Windows 11 diskless boot has been demonstrated.
 - No storage durability guarantee has been empirically validated.
 - No CCBoot comparison benchmark has been run.
 - The Rust project license is not selected.
 - Candidate dependency licenses and Windows support remain under review.
-- The GitHub Actions workflows need an actual successful run before CI is considered validated.
+- CI validates only the minimal Rust scaffold and documentation, not network boot or storage behavior.
 
 ## 4. Critical decisions still open
 
@@ -65,19 +66,26 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 - [x] Compatibility matrix drafted.
 - [x] Initial ADRs committed.
 - [x] Minimal Cargo workspace created.
-- [ ] Rust CI passes on Windows and Linux.
+- [x] Rust CI passes on Windows and Ubuntu (formatting, tests, Clippy).
+- [x] Documentation CI passes (whitespace and relative-link checks).
 - [ ] Project license approved and added.
 - [ ] Candidate iSCSI implementation passes a real Windows build and protocol review.
 - [ ] First physical server/client/NIC inventory recorded.
 - [ ] Physical Windows boot PoC produces a GO, CONDITIONAL GO, or NO-GO report.
 
-Phase 0 is **partially complete**, not closed. Do not proceed to a broad production implementation while the final four critical gates remain unresolved.
+Phase 0 is **partially complete**, not closed. Do not proceed to broad production implementation while the final four gates remain unresolved.
 
-## 6. Immediate next actions
+## 6. CI evidence
 
-1. Confirm the CI workflow results and fix any workspace/format/build issues.
-2. Audit source, license, Windows target and protocol behavior for each iSCSI candidate.
-3. Record available lab hardware and isolate the PXE network.
+- Rust checks: https://github.com/projectbaluga/RustDisk/actions/runs/51884010196
+- Documentation checks: https://github.com/projectbaluga/RustDisk/actions/runs/51884010197
+
+These successful runs validate the repository scaffold only. They do not validate iSCSI, PXE, Windows boot, COW, write-back durability, or production suitability.
+
+## 7. Immediate next actions
+
+1. Record available server/client hardware and isolate the PXE test network.
+2. Audit candidate iSCSI implementations for exact license, Windows build, protocol coverage, and maintenance.
+3. Decide the RustDisk project license before accepting outside contributions or distributing binaries.
 4. Run the physical boot experiment with a disposable target.
-5. Select the project license before accepting outside contributions or distributing binaries.
-6. Update ADRs and the compatibility matrix with actual evidence.
+5. Update ADRs and compatibility matrix with actual evidence.

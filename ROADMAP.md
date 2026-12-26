@@ -1,6 +1,6 @@
 # RustDisk Master Roadmap
 
-Version 1.1 | Planning baseline | 2026-12-26
+Version 1.2 | Planning baseline | 2026-12-26
 
 ## Product north star
 
@@ -15,7 +15,7 @@ End-to-end success means a supported physical client obtains PXE configuration, 
 - Product and engineering requirements are documented.
 - Detailed iSCSI/SCSI, Windows host I/O, physical boot PoC, dependency/license, and compatibility drafts are in docs/.
 - A minimal dependency-free Cargo workspace exists with a core crate and placeholder server binary.
-- Windows and Linux Rust CI workflows are configured but must pass before the scaffold is considered validated.
+- GitHub Actions Rust checks passed on Windows and Ubuntu; documentation checks also passed.
 - No functional PXE, iSCSI, block-storage, COW, dashboard, or Windows boot code exists yet.
 - No project-wide license has been selected.
 
@@ -52,7 +52,7 @@ Review CCBoot public docs and record edition/version/date. Separate facts, assum
 
 Deliverables: PRD, SRS, competitive matrix, architecture baseline, ADRs, risk register, test plan.
 
-**Current status:** The initial documentation baseline is committed. Remaining Phase 0 work includes dependency selection, project license decision, hardware inventory, Windows iSCSI boot feasibility, and CI validation.
+**Current status:** Initial documentation baseline is committed. Remaining Phase 0 work includes dependency selection, project license decision, hardware inventory, and Windows iSCSI boot feasibility. Scaffold CI is validated, but it does not close the boot or storage feasibility gates.
 
 Exit: every P0 requirement has a verification method; critical unknowns have experiments and go/no-go criteria.
 
@@ -60,7 +60,7 @@ Exit: every P0 requirement has a verification method; critical unknowns have exp
 
 Create Rust workspace and module boundaries; formatting/lint/test/CI; config validation; structured logs; diagnostics; error taxonomy; Windows service install/start/stop; privilege/ACL/firewall design; graceful shutdown. Start as a modular monolith, not microservices.
 
-**Current status:** Minimal workspace scaffold and Windows/Linux CI workflow are committed. No network/storage behavior exists. Validate the first CI run before adding crates or runtime dependencies.
+**Current status:** Minimal workspace scaffold is committed. Formatting, tests, and Clippy pass on Windows and Ubuntu. No network/storage behavior exists. Next implement service/config lifecycle only after the boot-path and dependency choices are sufficiently understood.
 
 Exit: clean build/tests; service installs, starts, reports health, shuts down safely, and rejects invalid config.
 
@@ -152,9 +152,8 @@ Use identical server/client hardware, firmware, OS image, NICs, switch, network,
 
 ## Immediate order
 
-1. Complete dependency/license review and select no crate until Windows build and protocol tests pass.
-2. Validate minimal Cargo workspace in GitHub Actions on Windows and Linux.
-3. Prepare the physical Windows boot PoC and record actual hardware inventory.
-4. Compare candidate iSCSI targets using the detailed protocol specification.
-5. Record decisions as ADRs before adding runtime dependencies.
-6. Implement the smallest testable vertical slice only after the Windows boot-path feasibility gate is understood.
+1. Record actual server/client hardware and create an isolated PXE test network.
+2. Audit candidate iSCSI implementations against the detailed protocol matrix and Windows build.
+3. Confirm the project license and third-party distribution model.
+4. Run the physical Windows boot PoC and record a GO/CONDITIONAL GO/NO-GO report.
+5. After the boot-path gate, implement the first testable server/service and storage vertical slice.
