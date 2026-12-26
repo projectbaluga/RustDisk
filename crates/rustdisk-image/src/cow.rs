@@ -8,12 +8,12 @@
 use crate::transaction::scan_transactions;
 use crate::writable::JournaledRawImage;
 use crate::{RawImageError, ReadOnlyRawImage};
-use rustdisk_core::block::{BlockRange, GeometryError};
+use rustdisk_core::block::BlockRange;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Whether a client overlay survives closing the disk.
@@ -53,6 +53,10 @@ impl fmt::Display for CowDiskError {
 }
 
 impl Error for CowDiskError {}
+
+impl From<io::Error> for CowDiskError {
+    fn from(value: io::Error) -> Self { Self::Io(value) }
+}
 
 impl From<RawImageError> for CowDiskError {
     fn from(value: RawImageError) -> Self { Self::Image(value) }
@@ -100,7 +104,7 @@ impl CowDisk {
         }
 
         if !overlay_path.exists() {
-            let mut file = OpenOptions::new()
+            let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&overlay_path)?;
@@ -156,7 +160,7 @@ impl CowDisk {
         range: BlockRange,
         destination: &mut [u8],
     ) -> Result<(), CowDiskError> {
-        let end = range.start().checked_add(range.count())
+        let end = range.start_lba().checked_add(range.block_count())
             .ok_or(CowDiskError::RangeOutOfBounds)?;
         if end > self.capacity_blocks { return Err(CowDiskError::RangeOutOfBounds); }
         let expected = usize::try_from(range.count())
