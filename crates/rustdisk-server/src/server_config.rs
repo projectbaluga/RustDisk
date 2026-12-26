@@ -388,6 +388,44 @@ overlay_mode = disposable
     }
 
     #[test]
+    fn load_resolves_relative_storage_paths_against_config_directory() {
+        use std::fs;
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "rustdisk-config-load-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).expect("create config directory");
+        let config_path = directory.join("server.conf");
+        fs::write(
+            &config_path,
+            "[server]\ntarget_name = iqn.rustdisk:lab\n[client]\ninitiator_name = iqn.rustdisk:pc\nbase_image = images/base.img\noverlay = clients/pc.overlay\njournal = clients/pc.journal\n",
+        )
+        .expect("write config");
+
+        let config = ServerConfig::load(&config_path).expect("load config");
+        let base_directory = fs::canonicalize(&directory).expect("canonical config directory");
+        assert_eq!(
+            config.clients[0].base_image_path,
+            base_directory.join(PathBuf::from("images/base.img"))
+        );
+        assert_eq!(
+            config.clients[0].overlay_path,
+            base_directory.join("clients/pc.overlay")
+        );
+        assert_eq!(
+            config.clients[0].journal_path,
+            base_directory.join("clients/pc.journal")
+        );
+
+        fs::remove_dir_all(directory).expect("remove config directory");
+    }
+
+    #[test]
     fn rejects_duplicate_keys() {
         assert!(matches!(
             ServerConfig::parse("[server]\ntarget_name = iqn.a\ntarget_name = iqn.b\n[client]\n"),
