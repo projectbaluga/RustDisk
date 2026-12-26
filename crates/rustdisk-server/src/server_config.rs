@@ -233,23 +233,22 @@ impl ServerConfig {
                 }
             },
         };
-        let (require_mutual_chap, mutual_line) =
-            take_optional(&mut server, "require_mutual_chap")
-                .map(|(value, line)| {
-                    let enabled = match value.as_str() {
-                        "yes" => true,
-                        "no" => false,
-                        _ => {
-                            return Err(ConfigError::at(
-                                line,
-                                "require_mutual_chap must be 'yes' or 'no'",
-                            ));
-                        }
-                    };
-                    Ok((enabled, line))
-                })
-                .transpose()?
-                .unwrap_or((false, 0));
+        let (require_mutual_chap, mutual_line) = take_optional(&mut server, "require_mutual_chap")
+            .map(|(value, line)| {
+                let enabled = match value.as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => {
+                        return Err(ConfigError::at(
+                            line,
+                            "require_mutual_chap must be 'yes' or 'no'",
+                        ));
+                    }
+                };
+                Ok((enabled, line))
+            })
+            .transpose()?
+            .unwrap_or((false, 0));
         if require_mutual_chap && authentication != AuthenticationMode::Chap {
             return Err(ConfigError::at(
                 mutual_line,
