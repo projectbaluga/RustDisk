@@ -7,13 +7,18 @@
 
 use std::fmt;
 
-use zeroize::Zeroize;
+use crate::chap::{ChapAuthConfig, ChapCredentialStore, ChapSecret};
 
-use crate::chap::{CHAP_SECRET_BYTES, ChapAuthConfig, ChapCredentialStore, ChapSecret};
+#[cfg(any(windows, test))]
+use crate::chap::CHAP_SECRET_BYTES;
 
+#[cfg(windows)]
 const CREDENTIAL_SERVICE: &str = "com.projectbaluga.rustdisk.iscsi.chap.v1";
+#[cfg(any(windows, test))]
 const RECORD_MAGIC: &[u8; 8] = b"RDSCHAP1";
+#[cfg(any(windows, test))]
 const MAX_IQN_BYTES: usize = 223;
+#[cfg(any(windows, test))]
 const RECORD_FIXED_BYTES: usize = RECORD_MAGIC.len() + 1 + 2 + 2 + CHAP_SECRET_BYTES;
 
 /// Errors returned by the protected CHAP credential provider.
@@ -75,8 +80,16 @@ impl WindowsChapCredentialVault {
         initiator_name: &str,
         secret: &ChapSecret,
     ) -> Result<(), ChapVaultError> {
-        let identity = CredentialIdentity::initiator(target_name, initiator_name)?;
-        platform::store(&identity, secret)
+        #[cfg(windows)]
+        {
+            let identity = CredentialIdentity::initiator(target_name, initiator_name)?;
+            platform::store(&identity, secret)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target_name, initiator_name, secret);
+            Err(ChapVaultError::UnsupportedPlatform)
+        }
     }
 
     /// Loads the secret for an exact target and InitiatorName pair.
@@ -85,8 +98,16 @@ impl WindowsChapCredentialVault {
         target_name: &str,
         initiator_name: &str,
     ) -> Result<ChapSecret, ChapVaultError> {
-        let identity = CredentialIdentity::initiator(target_name, initiator_name)?;
-        platform::load(&identity)
+        #[cfg(windows)]
+        {
+            let identity = CredentialIdentity::initiator(target_name, initiator_name)?;
+            platform::load(&identity)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target_name, initiator_name);
+            Err(ChapVaultError::UnsupportedPlatform)
+        }
     }
 
     /// Stores the distinct target-side secret used for mutual CHAP.
@@ -95,14 +116,30 @@ impl WindowsChapCredentialVault {
         target_name: &str,
         secret: &ChapSecret,
     ) -> Result<(), ChapVaultError> {
-        let identity = CredentialIdentity::target(target_name)?;
-        platform::store(&identity, secret)
+        #[cfg(windows)]
+        {
+            let identity = CredentialIdentity::target(target_name)?;
+            platform::store(&identity, secret)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target_name, secret);
+            Err(ChapVaultError::UnsupportedPlatform)
+        }
     }
 
     /// Loads the target-side secret used for mutual CHAP.
     pub fn load_target_secret(&self, target_name: &str) -> Result<ChapSecret, ChapVaultError> {
-        let identity = CredentialIdentity::target(target_name)?;
-        platform::load(&identity)
+        #[cfg(windows)]
+        {
+            let identity = CredentialIdentity::target(target_name)?;
+            platform::load(&identity)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = target_name;
+            Err(ChapVaultError::UnsupportedPlatform)
+        }
     }
 
     /// Removes one initiator credential after verifying its complete identity.
@@ -111,14 +148,30 @@ impl WindowsChapCredentialVault {
         target_name: &str,
         initiator_name: &str,
     ) -> Result<(), ChapVaultError> {
-        let identity = CredentialIdentity::initiator(target_name, initiator_name)?;
-        platform::remove(&identity)
+        #[cfg(windows)]
+        {
+            let identity = CredentialIdentity::initiator(target_name, initiator_name)?;
+            platform::remove(&identity)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target_name, initiator_name);
+            Err(ChapVaultError::UnsupportedPlatform)
+        }
     }
 
     /// Removes one target-side mutual-authentication credential.
     pub fn remove_target_secret(&self, target_name: &str) -> Result<(), ChapVaultError> {
-        let identity = CredentialIdentity::target(target_name)?;
-        platform::remove(&identity)
+        #[cfg(windows)]
+        {
+            let identity = CredentialIdentity::target(target_name)?;
+            platform::remove(&identity)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = target_name;
+            Err(ChapVaultError::UnsupportedPlatform)
+        }
     }
 
     /// Builds a login policy from protected credentials for the listed initiators.
@@ -154,12 +207,14 @@ impl WindowsChapCredentialVault {
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CredentialRole {
     Initiator = 1,
     Target = 2,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy)]
 struct CredentialIdentity<'a> {
     target_name: &'a str,
@@ -167,6 +222,7 @@ struct CredentialIdentity<'a> {
     role: CredentialRole,
 }
 
+#[cfg(any(windows, test))]
 impl<'a> CredentialIdentity<'a> {
     fn initiator(target_name: &'a str, initiator_name: &'a str) -> Result<Self, ChapVaultError> {
         validate_identity(target_name, false)?;
@@ -188,6 +244,7 @@ impl<'a> CredentialIdentity<'a> {
     }
 }
 
+#[cfg(any(windows, test))]
 fn validate_identity(value: &str, allow_empty: bool) -> Result<(), ChapVaultError> {
     if (!allow_empty && value.is_empty())
         || value.len() > MAX_IQN_BYTES
@@ -198,6 +255,7 @@ fn validate_identity(value: &str, allow_empty: bool) -> Result<(), ChapVaultErro
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 fn encode_record(identity: CredentialIdentity<'_>, secret: &ChapSecret) -> Vec<u8> {
     let target = identity.target_name.as_bytes();
     let initiator = identity.initiator_name.as_bytes();
@@ -212,6 +270,7 @@ fn encode_record(identity: CredentialIdentity<'_>, secret: &ChapSecret) -> Vec<u
     record
 }
 
+#[cfg(any(windows, test))]
 fn parse_record<'a>(
     record: &'a [u8],
     identity: CredentialIdentity<'_>,
@@ -259,6 +318,7 @@ fn parse_record<'a>(
     Ok(&record[secret_start..record_end])
 }
 
+#[cfg(any(windows, test))]
 fn credential_entry_name(identity: CredentialIdentity<'_>) -> String {
     // This digest only creates a short Windows Credential Manager lookup key.
     // It is not used to authenticate or protect the secret. The full identity
@@ -289,8 +349,8 @@ mod platform {
     use zeroize::Zeroize;
 
     use super::{
-        ChapSecret, ChapVaultError, CredentialIdentity, credential_entry_name, encode_record,
-        parse_record,
+        ChapSecret, ChapVaultError, CredentialIdentity, CredentialRole, credential_entry_name,
+        encode_record, parse_record,
     };
 
     static CREDENTIAL_MANAGER_LOCK: Mutex<()> = Mutex::new(());
@@ -358,26 +418,6 @@ mod platform {
         entry
             .delete_credential()
             .map_err(|_| ChapVaultError::StoreUnavailable)
-    }
-}
-
-#[cfg(not(windows))]
-mod platform {
-    use super::{ChapSecret, ChapVaultError, CredentialIdentity};
-
-    pub(super) fn store(
-        _identity: &CredentialIdentity<'_>,
-        _secret: &ChapSecret,
-    ) -> Result<(), ChapVaultError> {
-        Err(ChapVaultError::UnsupportedPlatform)
-    }
-
-    pub(super) fn load(_identity: &CredentialIdentity<'_>) -> Result<ChapSecret, ChapVaultError> {
-        Err(ChapVaultError::UnsupportedPlatform)
-    }
-
-    pub(super) fn remove(_identity: &CredentialIdentity<'_>) -> Result<(), ChapVaultError> {
-        Err(ChapVaultError::UnsupportedPlatform)
     }
 }
 
