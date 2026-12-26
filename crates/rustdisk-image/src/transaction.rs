@@ -97,6 +97,8 @@ pub struct TransactionScan {
     pub pending_start_bytes: Option<usize>,
     pub valid_bytes: usize,
     pub last_sequence: u64,
+    /// Sequence of the most recent fully committed transaction record.
+    pub last_committed_sequence: u64,
     pub incomplete_tail: bool,
 }
 
@@ -149,6 +151,7 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
     let mut pending_start_bytes = None;
     let mut incomplete_tail = false;
     let mut transaction_ids = HashSet::new();
+    let mut last_committed_sequence = 0_u64;
 
     while cursor < bytes.len() {
         let remaining = bytes.len() - cursor;
@@ -251,6 +254,7 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
                     writes,
                 });
                 pending_start_bytes = None;
+                last_committed_sequence = sequence;
             }
         }
 
@@ -266,6 +270,7 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
         pending_start_bytes,
         valid_bytes: cursor,
         last_sequence: expected_sequence - 1,
+        last_committed_sequence,
         incomplete_tail,
     })
 }
@@ -315,20 +320,14 @@ impl FileTransactionJournal {
         file.read_to_end(&mut bytes).map_err(transaction_io_error)?;
         let scan = scan_transactions(&bytes)?;
 
-        let truncate_to = scan.pending_start_bytes.unwrap_or_else(|| {
-            if scan.incomplete_tail {
-                scan.valid_bytes
-            } else {
-                scan.valid_bytes
-            }
-        });
+        let truncate_to = scan.pending_start_bytes.unwrap_or(scan.valid_bytes);
         if scan.pending_start_bytes.is_some() || scan.incomplete_tail {
             file.set_len(truncate_to as u64).map_err(transaction_io_error)?;
             file.sync_data().map_err(transaction_io_error)?;
         }
 
         let next_sequence = scan
-            .last_sequence
+            .last_committed_sequence
             .checked_add(1)
             .ok_or(TransactionError::LengthOverflow)?;
         let transaction_ids = scan
@@ -370,7 +369,6 @@ impl FileTransactionJournal {
         }
 
         let mut digest_input = Vec::new();
-        let mut encoded_writes = Vec::with_capacity(writes.len());
         for write in writes {
             if write.payload.is_empty() {
                 return Err(TransactionError::InvalidRecordShape);
@@ -383,7 +381,6 @@ impl FileTransactionJournal {
             digest_input.extend_from_slice(&write.byte_offset.to_le_bytes());
             digest_input.extend_from_slice(&payload_length.to_le_bytes());
             digest_input.extend_from_slice(&write.payload);
-            encoded_writes.push(write);
         }
         let write_count =
             u32::try_from(writes.len()).map_err(|_| TransactionError::LengthOverflow)?;
@@ -692,7 +689,8 @@ mod tests {
         }
         let recovered_bytes = std::fs::read(&path).expect("read recovered journal");
         let scan = scan_transactions(&recovered_bytes).expect("scan recovered journal");
-        assert_eq!(scan.last_sequence, 3);
+        assert_eq!(scan.last_sequence, 5);
+        assert_eq!(scan.last_committed_sequence, 3);
         assert_eq!(scan.pending_transaction_id, None);
         std::fs::remove_file(path).expect("remove journal");
     }
