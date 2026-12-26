@@ -832,6 +832,46 @@ mod tests {
     }
 
     #[test]
+    fn replay_prevalidates_all_ranges_before_mutating_the_image() {
+        use super::{CommittedTransaction, TransactionWrite, replay_committed_transactions};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rustdisk-replay-prevalidate-{}-{id}.img",
+            std::process::id()
+        ));
+        let original = vec![0x5A_u8; 1024];
+        std::fs::write(&path, &original).expect("create image");
+
+        let transactions = vec![
+            CommittedTransaction {
+                transaction_id: 1,
+                writes: vec![TransactionWrite {
+                    byte_offset: 128,
+                    payload: b"valid".to_vec(),
+                }],
+            },
+            CommittedTransaction {
+                transaction_id: 2,
+                writes: vec![TransactionWrite {
+                    byte_offset: 1022,
+                    payload: b"outside".to_vec(),
+                }],
+            },
+        ];
+
+        assert!(matches!(
+            replay_committed_transactions(&path, &transactions),
+            Err(TransactionError::ImageRangeOutOfBounds { .. })
+        ));
+        assert_eq!(std::fs::read(&path).expect("read unchanged image"), original);
+
+        std::fs::remove_file(path).expect("remove image");
+    }
+
+    #[test]
     fn opening_with_recovery_replays_journal_before_returning() {
         use super::{FileTransactionJournal, TransactionWrite};
         use std::sync::atomic::{AtomicU64, Ordering};
