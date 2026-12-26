@@ -1,6 +1,6 @@
 # RustDisk Master Roadmap
 
-Version 1.2 | Planning baseline | 2026-12-26
+Version 1.4 | Engineering baseline | 2026-12-26
 
 ## Product north star
 
@@ -14,10 +14,11 @@ End-to-end success means a supported physical client obtains PXE configuration, 
 
 - Product and engineering requirements are documented.
 - RustDisk's initial hardware planning and lab profiles are captured in docs/HARDWARE-SIZING.md.
+- Checked block geometry and LBA-to-byte range conversion are implemented in the shared core crate with unit tests.
 - Detailed iSCSI/SCSI, Windows host I/O, physical boot PoC, dependency/license, and compatibility drafts are in docs/.
-- A minimal dependency-free Cargo workspace exists with a core crate and placeholder server binary.
-- GitHub Actions Rust checks passed on Windows and Ubuntu; documentation checks also passed.
-- No functional PXE, iSCSI, block-storage, COW, dashboard, or Windows boot code exists yet.
+- The workspace remains dependency-free; the server binary is still a scaffold.
+- GitHub Actions checks pass for Windows, Ubuntu, and documentation validation.
+- No functional PXE, iSCSI, backing-image I/O, COW, dashboard, or Windows boot code exists yet.
 - No project-wide license has been selected.
 
 See docs/PHASE-0-READINESS.md for the current readiness gate and docs/HARDWARE-SIZING.md for provisional RustDisk lab profiles. These profiles are planning estimates, not certified requirements or capacity guarantees.
@@ -30,7 +31,7 @@ See docs/PHASE-0-READINESS.md for the current readiness gate and docs/HARDWARE-S
 4. Persistent and disposable behavior is explicit and testable.
 5. Acknowledged durable writes meet documented flush and ordering guarantees.
 6. Management and monitoring must not block the storage data path.
-7. Prefer open protocols; do not copy proprietary code or formats.
+7. Prefer open protocols and independently designed implementation.
 8. Local and offline-capable operation; no mandatory cloud dependency.
 9. Windows 11 Pro x64 is the primary initial server-host target. Windows Server is optional.
 10. Publish performance claims only with reproducible, dated test evidence.
@@ -40,7 +41,7 @@ See docs/PHASE-0-READINESS.md for the current readiness gate and docs/HARDWARE-S
 | Release | Intent | Exit outcome |
 |---|---|---|
 | Research prototypes | Retire critical unknowns | Physical Windows boot experiment, iSCSI experiment, crash-consistency experiment |
-| 0.1 MVP | First usable diskless workflow | Validated client boot path, protected base, isolated COW overlay, durable write-back, basic client administration |
+| 0.1 MVP | First usable network-boot workflow | Validated client boot path, protected base, isolated COW overlay, durable write-back, basic client administration |
 | 0.5 Beta | Complete core operations | Image lifecycle, cache, metrics, recovery tools, broader hardware validation |
 | 0.9 RC | Production qualification | Security review, stress/fault tests, installer/upgrade/restore qualification |
 | 1.0 Production | Supported stable product | Compatibility matrix, recovery evidence, benchmark report, support process |
@@ -61,7 +62,7 @@ Exit: every P0 requirement has a verification method; critical unknowns have exp
 
 Create Rust workspace and module boundaries; formatting/lint/test/CI; config validation; structured logs; diagnostics; error taxonomy; Windows service install/start/stop; privilege/ACL/firewall design; graceful shutdown. Start as a modular monolith, not microservices.
 
-**Current status:** Minimal workspace scaffold is committed. Formatting, tests, and Clippy pass on Windows and Ubuntu. No network/storage behavior exists. Next implement service/config lifecycle only after the boot-path and dependency choices are sufficiently understood.
+**Current status:** The shared core crate now validates disk capacity, logical block size, LBA range bounds, and LBA-to-byte conversion. The server executable remains a placeholder. Next build on this geometry contract with a raw-image read-only backend and explicit file-I/O tests.
 
 Exit: clean build/tests; service installs, starts, reports health, shuts down safely, and rejects invalid config.
 
@@ -81,7 +82,7 @@ Exit: a physical Windows client completes the entire remote-disk boot and repeat
 
 ## Phase 4 — Virtual block and image foundation
 
-Start with raw image backing. Define capacity, logical sector size, alignment, bounds, discard. Separate block abstraction from Windows file I/O. Validate buffered/unbuffered and overlapped I/O, flush and sharing semantics. Add immutable image IDs/versions and validation.
+Start with raw image backing. Build validated geometry and bounded read-only block operations first. Define capacity, logical sector size, alignment, bounds, discard. Separate block abstraction from Windows file I/O. Validate buffered/unbuffered and overlapped I/O, flush and sharing semantics. Add immutable image IDs/versions and validation.
 
 Exit: reference read/write tests pass; bounds, alignment, flush, shutdown, and base protection pass.
 
@@ -101,7 +102,7 @@ Exit: operators provision and manage clients without editing internal files.
 
 Establish uncached baseline. Add bounded server RAM read cache. Evaluate persistent NVMe cache only after invalidation/recovery rules. Optimize coalescing/scheduling/batching only from profiling. Cache keys include image version and overlay generation. Client RAM cache is a separate future integration.
 
-Exit: repeatable improvement without data-integrity regression or unacceptable tail latency.
+Exit: repeatable improvement against the recorded RustDisk baseline without data-integrity regression or unacceptable tail latency.
 
 ## Phase 8 — Management API and dashboard
 
@@ -156,5 +157,5 @@ Use fixed server/client hardware, firmware, OS image, NICs, switch, network, wor
 1. Use the RustDisk hardware planning profiles as the initial lab baseline and document any deviation in each test report.
 2. Audit candidate iSCSI implementations against the detailed protocol matrix and Windows build.
 3. Confirm the project license and third-party distribution model.
-4. Run the physical Windows boot PoC using the reference hardware profile and record a GO/CONDITIONAL GO/NO-GO report.
-5. After the boot-path gate, implement the first testable server/service and storage vertical slice.
+4. Run the physical Windows boot PoC using the initial test profile and record a GO/CONDITIONAL GO/NO-GO report.
+5. Build the raw-image read-only block backend after the geometry and range validation layer passes CI.

@@ -1,6 +1,6 @@
 # RustDisk Phase 0 Readiness and Open Decisions
 
-Version 0.2 | Snapshot: 2026-12-26
+Version 0.4 | Snapshot: 2026-12-26
 
 ## 1. Purpose
 
@@ -14,6 +14,7 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 | Testable requirements | SRS | Draft committed |
 | High-level system boundaries | Architecture | Draft committed |
 | Storage model | COW/storage design | Draft committed |
+| Core storage primitive | Checked geometry and LBA range conversion | Implemented with unit tests |
 | iSCSI/SCSI | Protocol specification | Draft committed |
 | Windows host I/O | Windows I/O design | Draft committed |
 | Boot feasibility | Physical Windows boot PoC plan | Draft committed |
@@ -28,21 +29,23 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 
 ## 3. Current truth
 
-- The workspace contains only a shared core crate and a placeholder server executable.
+- The shared core crate now validates non-zero disk capacity, logical block size, capacity alignment, LBA addition, range bounds, and LBA-to-byte conversion.
+- These are pure validation primitives only; no backing-image file I/O or block service exists.
+- The server executable remains a placeholder.
 - There are no third-party Rust runtime dependencies in the workspace.
 - No DHCP, ProxyDHCP, TFTP, iPXE control, iSCSI target, SCSI block service, virtual disk engine, COW overlay, write-back journal, dashboard, or Windows service is implemented.
-- No physical Windows 11 diskless boot has been demonstrated.
+- No physical Windows 11 network boot has been demonstrated.
 - No storage durability guarantee has been empirically validated.
 - No end-to-end performance benchmark has been run.
 - The Rust project license is not selected.
 - Candidate dependency licenses and Windows support remain under review.
-- CI validates only the minimal Rust scaffold and documentation, not network boot or storage behavior.
+- CI validates only code and tests in the early scaffold, not network boot or storage behavior.
 
 ## 4. Critical decisions still open
 
 | Decision | Current position | Evidence required |
 |---|---|---|
-| Windows 11 diskless boot path | iPXE SAN/iBFT is an experiment, not a guarantee | Physical end-to-end boot on selected Windows build/NIC |
+| Windows 11 network boot path | iPXE SAN/iBFT is an experiment, not a guarantee | Physical end-to-end boot on selected Windows build/NIC |
 | iSCSI target implementation | No library approved | Protocol matrix, Windows CI, license/security audit |
 | SCSI command profile | Candidate baseline documented | Capture actual commands from initiators/boot tests |
 | Windows host I/O mode | No mode selected | Buffered/overlapped/unbuffered benchmark and recovery tests |
@@ -78,15 +81,15 @@ Phase 0 is **partially complete**, not closed. Do not proceed to broad productio
 
 ## 6. CI evidence
 
-- Rust checks: https://github.com/projectbaluga/RustDisk/actions/runs/51884010196
-- Documentation checks: https://github.com/projectbaluga/RustDisk/actions/runs/51884010197
+- Rust checks: https://github.com/projectbaluga/RustDisk/actions/runs/51888260414
+- Documentation checks: https://github.com/projectbaluga/RustDisk/actions/runs/51888260411
 
-These successful runs validate the repository scaffold only. They do not validate iSCSI, PXE, Windows boot, COW, write-back durability, or production suitability.
+These successful runs validate the documented scaffold and current checked core primitives after the respective workflow commits. They do not validate iSCSI, PXE, Windows boot, COW, write-back durability, or production suitability.
 
 ## 7. Immediate next actions
 
 1. Use docs/HARDWARE-SIZING.md as the initial server, client, storage, and network planning reference; record measured deviations.
 2. Audit candidate iSCSI implementations for exact license, Windows build, protocol coverage, and maintenance.
 3. Decide the RustDisk project license before accepting outside contributions or distributing binaries.
-4. Run the physical boot experiment with a disposable target using the selected reference test profile.
-5. Update ADRs and compatibility matrix with actual evidence.
+4. Run the physical boot experiment with a disposable target using the selected RustDisk test profile.
+5. Implement and test raw-image read-only block I/O on top of the geometry contract.

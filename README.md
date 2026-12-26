@@ -6,7 +6,7 @@ RustDisk is an independent project to build a reliable, high-performance diskles
 
 RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Planning baseline and minimal Rust scaffold.** RustDisk is not production-ready. Windows diskless boot, an iSCSI target, virtual block storage, copy-on-write overlays, and write-back recovery have not yet been implemented or proven.
+> **Project status: Early engineering scaffold.** RustDisk is not production-ready. The shared core now includes validated block geometry and LBA range conversion. Windows network boot, an iSCSI target, virtual block I/O, copy-on-write overlays, and write-back recovery have not yet been implemented or proven.
 
 ## Product goals
 
@@ -26,8 +26,8 @@ RustDisk is being designed around its own requirements, architecture, and measur
 | RustDisk server host | Windows 11 Pro x64 | Primary development and validation target |
 | Optional server hosts | Windows Server 2022/2025 | Additional target, not a requirement |
 | Legacy server host | Windows 10 Pro x64 | Compatibility evaluation only; account for OS lifecycle/ESU |
-| Diskless client | Windows 11 x64 | Primary target; full boot chain must be physically proven |
-| Legacy diskless client | Windows 10 x64 | Secondary compatibility target |
+| Primary client | Windows 11 x64 | Primary target; full boot chain must be physically proven |
+| Legacy client | Windows 10 x64 | Secondary compatibility target |
 | Future server host | Linux x86_64 | Long-term direction, outside MVP |
 
 “Server” describes the computer's role. It does not inherently require Windows Server edition.
@@ -50,6 +50,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 |---|---|
 | Product and engineering roadmap | Documented |
 | PRD, SRS and architecture baseline | Documented |
+| Checked block geometry and LBA range conversion | Implemented in core; unit-tested |
 | iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
 | Dependency/license audit and compatibility matrix | Drafted |
 | Minimal Rust workspace | Created |
@@ -57,13 +58,13 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
 | iSCSI target | Not implemented |
-| Virtual block storage | Not implemented |
+| Backing-image file I/O | Not implemented |
 | Copy-on-write/write-back | Not implemented |
-| Windows diskless boot | Not proven |
+| Windows network boot | Not proven |
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The current binary is only a scaffold. It explicitly reports that no network or storage services are enabled.
+The server executable remains a scaffold. It does not start network or storage services.
 
 ## Documentation
 
@@ -84,25 +85,20 @@ The current binary is only a scaffold. It explicitly reports that no network or 
 - [Test strategy](docs/TEST-STRATEGY.md)
 - [Architecture Decision Records](docs/adr/)
 
-## Minimal workspace
+## Workspace commands
 
-The repository currently contains two dependency-free crates:
-
-- rustdisk-core — shared product constants and the future domain boundary.
-- rustdisk-server — a placeholder executable; no services are started.
-
-Build and test with a stable Rust toolchain:
+Build and test with the pinned stable Rust toolchain:
 
     cargo build --workspace --locked
     cargo test --workspace --all-targets --locked
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
-Run the scaffold:
+Run the current scaffold:
 
     cargo run -p rustdisk-server
 
-The GitHub Actions workflow has passed on Windows and Ubuntu for the current scaffold. This does not validate PXE, iSCSI, Windows boot, or storage durability.
+The GitHub Actions workflow checks Windows and Ubuntu builds. Passing CI validates the code and tests included in the scaffold; it does not validate network boot, iSCSI interoperability, Windows boot, or storage durability.
 
 ## Architecture principles
 
@@ -115,7 +111,7 @@ The GitHub Actions workflow has passed on Windows and Ubuntu for the current sca
 7. Evidence-led performance claims.
 8. Small, reviewable changes with tests and ADRs.
 
-## References
+## Technical references
 
 - iPXE SAN boot: https://ipxe.org/cmd/sanboot
 - iPXE licensing: https://www.ipxe.org/licensing

@@ -1,6 +1,9 @@
-//! Minimal RustDisk shared core scaffold.
+//! Shared RustDisk domain types and validated storage primitives.
 //!
-//! This crate intentionally contains no networking or storage implementation yet.
+//! This crate contains platform-independent logic. It does not perform network
+//! access, file I/O, or device I/O.
+
+pub mod block;
 
 pub const PRODUCT_NAME: &str = "RustDisk";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
