@@ -866,7 +866,10 @@ mod tests {
             replay_committed_transactions(&path, &transactions),
             Err(TransactionError::ImageRangeOutOfBounds { .. })
         ));
-        assert_eq!(std::fs::read(&path).expect("read unchanged image"), original);
+        assert_eq!(
+            std::fs::read(&path).expect("read unchanged image"),
+            original
+        );
 
         std::fs::remove_file(path).expect("remove image");
     }
