@@ -54,7 +54,8 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Read-only raw-image reader | Implemented in rustdisk-image; Windows and Ubuntu CI passed |
 | iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
 | Dependency/license audit and compatibility matrix | Drafted |
-| Minimal Rust workspace | Created |\n| Server CLI help/version and raw-image inspection | Implemented; Windows and Ubuntu CI pending |
+| Minimal Rust workspace | Created |
+| Server CLI help/version, raw-image inspection, and aligned image creation | Implemented; CI pending |
 | Scaffold CI (Windows and Ubuntu) | Passed |
 | Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
@@ -65,7 +66,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable now provides a working read-only `inspect-image` command and version/help output. Network services, writable backing-image I/O, and client boot are not yet implemented.
+The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. Writable backing-image I/O, network services, and client boot are not yet implemented.
 
 ## Documentation
 
@@ -90,7 +91,7 @@ The server executable now provides a working read-only `inspect-image` command a
 
 - rustdisk-core — shared domain types and validated block geometry.
 - rustdisk-image — read-only raw-image access with bounded positional reads.
-- rustdisk-server — placeholder executable; no services are started.
+- rustdisk-server — local CLI for raw-image creation and inspection; no network services are started.
 
 ## Workspace commands
 
@@ -103,9 +104,11 @@ Build and test with the pinned stable Rust toolchain:
 
 Run the server CLI:
 
-    cargo run -p rustdisk-server
+    cargo run -p rustdisk-server -- --help
+    cargo run -p rustdisk-server -- create-image ./images/lab.img 10737418240 512
+    cargo run -p rustdisk-server -- inspect-image ./images/lab.img
 
-The GitHub Actions workflow checks Windows and Ubuntu builds. Passing CI validates the code and tests included in the scaffold; it does not validate network boot, iSCSI interoperability, Windows boot, or storage durability.
+Image creation uses exclusive file creation and refuses to overwrite an existing path. The requested capacity must be positive and aligned to the selected logical block size. The GitHub Actions workflow checks Windows and Ubuntu builds. Passing CI validates the code and tests included in the scaffold; it does not validate network boot, iSCSI interoperability, Windows boot, or storage durability.
 
 ## Architecture principles
 
