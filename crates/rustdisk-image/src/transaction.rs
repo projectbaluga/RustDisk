@@ -1016,6 +1016,7 @@ mod tests {
             journal
                 .append_transaction(1001, &writes)
                 .expect("commit transaction");
+            drop(journal);
         }
         {
             let (journal, recovered) = FileTransactionJournal::open(&path).expect("reopen journal");
@@ -1026,6 +1027,7 @@ mod tests {
                 journal.append_transaction(1001, &recovered[0].writes),
                 Err(super::TransactionError::DuplicateTransactionId(1001))
             ));
+            drop(journal);
         }
         std::fs::remove_file(path).expect("remove journal");
     }
