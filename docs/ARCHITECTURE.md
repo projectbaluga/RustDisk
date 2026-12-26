@@ -2,6 +2,8 @@
 
 Version 1.0 | Proposed; subject to prototype evidence.
 
+The current repository has an early loopback-only iSCSI TCP prototype in rustdisk-server, connected to the SCSI command processor and COW storage. It is a validation scaffold, not the final service architecture: unauthenticated login is restricted to loopback, and CHAP, digest support, R2T/Data-Out, multi-session management, PXE services and Windows boot continuation remain open.
+
 ## Goals
 Separate boot, block storage, overlays and management. Keep the critical I/O path independent of dashboard/database activity. Support Windows 11 Pro x64 first without Windows Server-only roles. Abstract platform-specific I/O. Start as a modular monolith, not premature microservices.
 
@@ -35,8 +37,8 @@ The first deployable may host these modules in one Windows service process. Inte
 | Service host | Windows service lifecycle and shutdown | Controlled stop |
 | Boot | DHCP/ProxyDHCP, TFTP/HTTP, profiles | No DHCP disruption |
 | iPXE integration | Approved boot artifacts/config | License/signing review |
-| iSCSI target | Discovery, login, sessions, command dispatch | Protocol/resource limits |
-| SCSI | LUN behavior and command validation | Strict bounds |
+| iSCSI target | Discovery, login, sessions, command dispatch | Early loopback prototype only; full implementation and LAN authentication remain open |
+| SCSI | LUN behavior and command validation | Initial READ/WRITE(10/16), INQUIRY, capacity and sense subset; strict bounds |
 | Block layer | Virtual disk LBA operations | No DB in hot path |
 | Raw-image reader | Bounded, positional reads from image files | Read-only handle; capacity fixed at open |
 | Image manager | Image IDs and immutable versions | Normal clients read-only |
