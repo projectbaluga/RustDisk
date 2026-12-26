@@ -228,6 +228,7 @@ mod tests {
             Err(TransactionError::ImageRangeOutOfBounds { .. })
         ));
         assert_eq!(fs::read(&files.image).expect("read image"), original);
+        drop(image);
         assert!(fs::read(&files.journal).expect("read journal").is_empty());
     }
 
@@ -240,6 +241,7 @@ mod tests {
             image.write_bytes(0, &[]),
             Err(TransactionError::InvalidRecordShape)
         ));
+        drop(image);
         assert!(fs::read(&files.journal).expect("read journal").is_empty());
     }
 }
