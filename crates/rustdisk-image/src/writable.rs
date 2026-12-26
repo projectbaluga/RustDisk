@@ -35,6 +35,19 @@ impl JournaledRawImage {
         image_path: impl AsRef<Path>,
         journal_path: impl AsRef<Path>,
     ) -> Result<Self, TransactionError> {
+        Self::open_with_validator(image_path, journal_path, |_, _| Ok(()))
+    }
+
+    /// Opens an image after validating every recovered transaction but before
+    /// replaying any of them into the backing file.
+    pub fn open_with_validator<F>(
+        image_path: impl AsRef<Path>,
+        journal_path: impl AsRef<Path>,
+        validate: F,
+    ) -> Result<Self, TransactionError>
+    where
+        F: FnOnce(u64, &[CommittedTransaction]) -> Result<(), TransactionError>,
+    {
         let image_path = image_path.as_ref().to_path_buf();
         let metadata = std::fs::metadata(&image_path).map_err(image_io_error)?;
         if !metadata.is_file() {
@@ -45,9 +58,10 @@ impl JournaledRawImage {
         }
 
         let (journal, recovered_transactions) =
-            FileTransactionJournal::open_with_image_recovery_and_transactions(
+            FileTransactionJournal::open_with_image_recovery_and_transactions_validated(
                 journal_path,
                 &image_path,
+                validate,
             )?;
         let recovered_metadata = std::fs::metadata(&image_path).map_err(image_io_error)?;
         if !recovered_metadata.is_file() || recovered_metadata.len() != metadata.len() {
