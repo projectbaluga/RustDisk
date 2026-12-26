@@ -88,6 +88,7 @@ pub struct LoginSession {
     initiator_name: Option<String>,
     isid: Option<[u8; 6]>,
     tsih: u16,
+    next_cmd_sn: u32,
 }
 
 impl LoginSession {
@@ -111,6 +112,7 @@ impl LoginSession {
             initiator_name: None,
             isid: None,
             tsih: 0,
+            next_cmd_sn: 0,
         })
     }
 
@@ -130,6 +132,12 @@ impl LoginSession {
     #[must_use]
     pub const fn is_full_feature(&self) -> bool {
         matches!(self.stage, LoginStage::FullFeature)
+    }
+
+    /// Returns the next CmdSN expected after login negotiation.
+    #[must_use]
+    pub const fn next_cmd_sn(&self) -> u32 {
+        self.next_cmd_sn
     }
 
     /// Processes one Login Request and returns a Login Response.
@@ -172,6 +180,7 @@ impl LoginSession {
                 self.tsih = 1;
             }
         }
+        self.next_cmd_sn = next_cmd_sn;
         let mut response = IscsiPdu::new(0x23); // Login Response.
         let response_stage = if transit { next_stage } else { current_stage };
         response.header_mut()[1] = (u8::from(transit) << 7) | (current_stage << 2) | response_stage;
