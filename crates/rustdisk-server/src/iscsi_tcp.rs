@@ -684,7 +684,7 @@ mod tests {
             0,
             1,
             &format!(
-                "InitiatorName={initiator}\\0TargetName=iqn.2026-01.local.rustdisk:target0\\0SessionType=Normal\\0AuthMethod=None\\0HeaderDigest=None\\0DataDigest=None\\0"
+                "InitiatorName={initiator}\0TargetName=iqn.2026-01.local.rustdisk:target0\0SessionType=Normal\0AuthMethod=None\0HeaderDigest=None\0DataDigest=None\0"
             ),
         );
         client
@@ -695,7 +695,7 @@ mod tests {
         let operational = login_request(
             1,
             3,
-            "HeaderDigest=None\\0DataDigest=None\\0MaxConnections=1\\0ErrorRecoveryLevel=0\\0",
+            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0",
         );
         client
             .write_all(&operational.encode().expect("encode operational login"))
