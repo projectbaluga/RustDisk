@@ -5,7 +5,6 @@
 //! overlay. Overlay writes are full logical blocks and are journaled before
 //! becoming visible.
 
-use crate::transaction::scan_transactions;
 use crate::writable::JournaledRawImage;
 use crate::{RawImageError, ReadOnlyRawImage};
 use rustdisk_core::block::BlockRange;
@@ -40,6 +39,8 @@ pub enum CowDiskError {
     UnalignedWrite,
     /// Requested block range is outside the disk.
     RangeOutOfBounds,
+    /// Read buffer does not match the requested block count.
+    BufferLengthMismatch { expected: usize, actual: usize },
     /// Overlay or journal already exists in disposable mode.
     DisposablePathExists,
     /// Block size is zero or cannot be represented.
@@ -126,11 +127,9 @@ impl CowDisk {
 
         let overlay = JournaledRawImage::open(&overlay_path, &journal_path)?;
         // The journal lock is now held. Reconstruct the block-presence map
-        // only from validated, committed transactions.
-        let journal_bytes = fs::read(&journal_path)?;
-        let scan = scan_transactions(&journal_bytes)?;
+        // from the validated transactions returned by the recovery open.
         let mut modified_blocks = HashSet::new();
-        for transaction in scan.committed {
+        for transaction in overlay.recovered_transactions() {
             for write in transaction.writes {
                 if write.byte_offset % logical_block_size_bytes as u64 != 0
                     || write.payload.len() != block_size
@@ -181,7 +180,10 @@ impl CowDisk {
             .and_then(|count| count.checked_mul(self.block_size))
             .ok_or(CowDiskError::RangeOutOfBounds)?;
         if destination.len() != expected {
-            return Err(CowDiskError::UnalignedWrite);
+            return Err(CowDiskError::BufferLengthMismatch {
+                expected,
+                actual: destination.len(),
+            });
         }
 
         for index in 0..range.block_count() {
