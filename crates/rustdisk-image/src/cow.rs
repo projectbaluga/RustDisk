@@ -175,6 +175,12 @@ impl CowDisk {
         self.capacity_blocks
     }
 
+    /// Returns the logical block size in bytes.
+    #[must_use]
+    pub const fn logical_block_size_bytes(&self) -> u32 {
+        self.block_size as u32
+    }
+
     /// Reads blocks from this client view, falling back to the shared base.
     pub fn read_blocks(
         &self,
