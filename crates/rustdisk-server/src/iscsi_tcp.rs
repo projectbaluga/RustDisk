@@ -296,67 +296,6 @@ where
         }
     }
 }
-                0x03 => {
-                    let response = login.handle_login_request(&pdu)?;
-                    if login.is_full_feature() && target.is_none() {
-                        let initiator_name =
-                            login.initiator_name().ok_or(IscsiTcpError::NotLoggedIn)?;
-                        let factory = target_factory.take().ok_or(IscsiTcpError::NotLoggedIn)?;
-                        target = Some(factory(initiator_name)?);
-                    }
-                    stream.write_all(&response.encode()?)?;
-                    if login.is_full_feature() {
-                        stat_sn = 1;
-                        expected_cmd_sn = login.next_cmd_sn();
-                    }
-                }
-                0x01 => {
-                    if !login.is_full_feature() {
-                        return Err(IscsiTcpError::NotLoggedIn);
-                    }
-                    let target = target.as_mut().ok_or(IscsiTcpError::NotLoggedIn)?;
-                    let responses = handle_scsi_command(
-                        target,
-                        &pdu,
-                        &mut stat_sn,
-                        &mut expected_cmd_sn,
-                        login.initiator_max_recv_data_segment_length() as usize,
-                    )?;
-                    for response in responses {
-                        stream.write_all(&response.encode()?)?;
-                    }
-                }
-                0x00 => {
-                    if !login.is_full_feature() {
-                        return Err(IscsiTcpError::NotLoggedIn);
-                    }
-                    if pdu.header()[0] & 0x40 == 0 {
-                        consume_command_sequence(&pdu, &mut expected_cmd_sn, stat_sn)?;
-                    }
-                    let response = make_nop_in(&pdu, stat_sn, expected_cmd_sn);
-                    stat_sn = stat_sn.wrapping_add(1);
-                    stream.write_all(&response.encode()?)?;
-                }
-                0x04 => {
-                    if !login.is_full_feature() {
-                        return Err(IscsiTcpError::NotLoggedIn);
-                    }
-                    consume_command_sequence(&pdu, &mut expected_cmd_sn, stat_sn)?;
-                    let response = make_empty_text_response(&pdu, stat_sn, expected_cmd_sn);
-                    stat_sn = stat_sn.wrapping_add(1);
-                    stream.write_all(&response.encode()?)?;
-                }
-                0x06 => {
-                    if !login.is_full_feature() {
-                        return Err(IscsiTcpError::NotLoggedIn);
-                    }
-                    consume_command_sequence(&pdu, &mut expected_cmd_sn, stat_sn)?;
-                    let response = make_logout_response(&pdu, stat_sn, expected_cmd_sn);
-                    stream.write_all(&response.encode()?)?;
-                    return Ok(());
-                }
-
-
 fn read_next_pdu(
     stream: &mut TcpStream,
     decoder: &mut IscsiStreamDecoder,
