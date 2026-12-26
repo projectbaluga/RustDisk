@@ -4,6 +4,7 @@
 //! validated file-backed appends and replay of committed writes during recovery.
 //! Journal checkpointing and retirement are not yet implemented.
 
+pub mod cow;
 pub mod journal;
 pub mod transaction;
 pub mod writable;
