@@ -6,7 +6,7 @@ RustDisk is an independent project to build a reliable, high-performance diskles
 
 RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, raw-image access, journal-backed writes, per-client copy-on-write disks, a SCSI command processor, and a loopback-only iSCSI TCP prototype. The prototype supports restricted login, basic SCSI command PDUs, exact next-CmdSN validation, ExpStatSN bounds checks, and Data-In segmentation according to the initiator's negotiated receive limit. It still lacks CHAP, digests, R2T/Data-Out, multi-session management, and LAN exposure. PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
+> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, journal-backed writes, per-client copy-on-write disks, a SCSI command processor, initiator-to-overlay routing, a strict multi-client configuration loader, and a loopback-only iSCSI TCP service. The configured service provisions a client's target after login and can run up to 32 concurrent loopback sessions. It still lacks CHAP, digests, R2T/Data-Out, LAN-safe authentication, and full iSCSI session recovery. PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
 
 ## Product goals
 
@@ -62,16 +62,16 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | PXE/DHCP/TFTP services | Not implemented |
 | iSCSI PDU framing | Bounded BHS/AHS/data-segment encoder plus incremental decoder for fragmented/coalesced TCP reads; digests are disabled |
 | Restricted iSCSI login negotiation | Connected to loopback TCP prototype; AuthMethod=None, digest=None, one connection, ERL 0 |
-| Loopback iSCSI TCP target | One-session prototype with Login, SCSI Command, NOP-Out, Text, and Logout handling; immediate writes only; no LAN exposure |
+| Loopback iSCSI TCP target | Single-client development command plus configured multi-client mode with initiator-based target provisioning and a 32-session concurrency limit; immediate writes only; no LAN exposure |
 | Full iSCSI target compliance | Not implemented |
 | SCSI command processor | Initial subset implemented: TEST UNIT READY, standard INQUIRY, REQUEST SENSE, READ CAPACITY(10/16), READ/WRITE(10/16), SYNCHRONIZE CACHE(10/16); 16 MiB command transfer cap; Windows and Ubuntu CI passed |
 | Journal-backed writable raw-image API | Implemented; Windows and Ubuntu CI passed |
-| Per-client copy-on-write overlay | Implemented prototype: immutable base reads, independent overlay+journal, persistent/disposable modes; Windows and Ubuntu CI passed |
+| Per-client copy-on-write overlay | Implemented prototype: immutable base reads, independent overlay+journal, persistent/disposable modes, atomic multi-block journal transactions, and poison-on-uncertain-write recovery; Windows and Ubuntu checks have passed for the storage baseline |
 | Windows network boot | Not proven |
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable provides `inspect-image` and `create-image` local image utilities, plus `serve-loopback` for one unauthenticated iSCSI session bound strictly to `127.0.0.1`. The loopback command is for local protocol development only and must not be exposed to a LAN. Each client disk uses a separate overlay and journal; reads fall back to the shared base until a block is written, and persistent overlays are reconstructed from validated recovery transactions after reopening. Disposable overlays are removed when the disk handle closes. Multi-block COW writes are currently committed one block at a time, so they are not an all-or-nothing multi-block transaction. The TCP prototype supports login, basic SCSI command handling, immediate write data, and segmented reads. CHAP, digests, R2T/Data-Out, multi-connection session handling, and LAN-ready authentication remain outstanding. Journal checkpoint/retirement, comprehensive fault-injection testing, and production crash-consistency validation also remain outstanding.
+The server executable provides `inspect-image` and `create-image` local image utilities, `serve-loopback` for one preconfigured session, and `serve-loopback-config` for initiator-based client routing. The configured command loads one server section and one or more client sections, binds strictly to `127.0.0.1`, and handles up to 32 concurrent sessions. Both iSCSI commands are unauthenticated development modes and must not be exposed to a LAN. Each client disk uses a separate overlay and journal; reads fall back to the shared base until a block is written, and persistent overlays are reconstructed from validated recovery transactions after reopening. Disposable overlays are removed when the disk handle closes normally. Multi-block COW writes use one journal transaction, and uncertain overlay write outcomes poison that live disk handle until it is reopened and recovered. The TCP prototype supports login, basic SCSI command handling, immediate write data, and segmented reads. CHAP, digests, R2T/Data-Out, full session recovery, and LAN-ready authentication remain outstanding. Journal checkpoint/retirement, comprehensive fault-injection testing, and production crash-consistency validation also remain outstanding.
 
 ## Documentation
 
@@ -89,6 +89,7 @@ The server executable provides `inspect-image` and `create-image` local image ut
 - [Dependency and license audit](docs/DEPENDENCY-LICENSE-AUDIT.md)
 - [Compatibility matrix](docs/COMPATIBILITY-MATRIX.md)
 - [Security baseline](docs/SECURITY.md)
+- [Multi-client server configuration](docs/server-config.md)
 - [Test strategy](docs/TEST-STRATEGY.md)
 - [Architecture Decision Records](docs/adr/)
 
@@ -96,7 +97,7 @@ The server executable provides `inspect-image` and `create-image` local image ut
 
 - rustdisk-core — shared domain types and validated block geometry.
 - rustdisk-image — raw-image access, journal-backed writes, committed-transaction replay, and per-client copy-on-write overlays.
-- rustdisk-server — local image CLI, SCSI command processor, bounded iSCSI framing/login modules, and a loopback-only one-session TCP target.
+- rustdisk-server — local image CLI, SCSI command processor, bounded iSCSI framing/login modules, client-to-overlay registry, configuration loader, and loopback-only multi-session TCP service.
 
 ## Workspace commands
 
@@ -113,8 +114,9 @@ Run the server CLI:
     cargo run -p rustdisk-server -- create-image ./images/lab.img 10737418240 512
     cargo run -p rustdisk-server -- inspect-image ./images/lab.img
     cargo run -p rustdisk-server -- serve-loopback ./images/base.img ./overlays/client0.img ./overlays/client0.journal iqn.2026-01.local.rustdisk:client0 3260 512
+    cargo run -p rustdisk-server -- serve-loopback-config ./rustdisk-server.conf
 
-Image creation uses exclusive file creation and refuses to overwrite an existing path. The requested capacity must be positive and aligned to the selected logical block size. `serve-loopback` accepts one session on IPv4 loopback only and exits after disconnect. Passing CI validates the code and tests included in the prototype; it does not validate LAN deployment, full iSCSI interoperability, PXE/network boot, Windows boot, or power-loss durability.
+The multi-client config format and a complete settings reference are documented in [server configuration](docs/server-config.md). Image creation uses exclusive file creation and refuses to overwrite an existing path. The requested capacity must be positive and aligned to the selected logical block size. `serve-loopback` accepts one session on IPv4 loopback only and exits after disconnect. Passing CI validates the code and tests included in the prototype; it does not validate LAN deployment, full iSCSI interoperability, PXE/network boot, Windows boot, or power-loss durability.
 
 ## Architecture principles
 
