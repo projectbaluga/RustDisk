@@ -83,10 +83,7 @@ impl BlockGeometry {
     ///
     /// Capacity must be non-zero and exactly divisible by the logical block
     /// size. Sector sizes remain a caller/product compatibility decision.
-    pub fn new(
-        capacity_bytes: u64,
-        logical_block_size_bytes: u32,
-    ) -> Result<Self, GeometryError> {
+    pub fn new(capacity_bytes: u64, logical_block_size_bytes: u32) -> Result<Self, GeometryError> {
         if capacity_bytes == 0 {
             return Err(GeometryError::ZeroCapacity);
         }
@@ -257,10 +254,7 @@ mod tests {
 
     #[test]
     fn rejects_zero_capacity() {
-        assert_eq!(
-            BlockGeometry::new(0, 512),
-            Err(GeometryError::ZeroCapacity)
-        );
+        assert_eq!(BlockGeometry::new(0, 512), Err(GeometryError::ZeroCapacity));
     }
 
     #[test]
