@@ -176,7 +176,7 @@ impl CowDisk {
         if end > self.capacity_blocks {
             return Err(CowDiskError::RangeOutOfBounds);
         }
-        let expected = usize::try_from(range.count())
+        let expected = usize::try_from(range.block_count())
             .ok()
             .and_then(|count| count.checked_mul(self.block_size))
             .ok_or(CowDiskError::RangeOutOfBounds)?;
@@ -184,8 +184,8 @@ impl CowDisk {
             return Err(CowDiskError::UnalignedWrite);
         }
 
-        for index in 0..range.count() {
-            let block = range.start() + index;
+        for index in 0..range.block_count() {
+            let block = range.start_lba() + index;
             let offset = usize::try_from(index)
                 .map_err(|_| CowDiskError::RangeOutOfBounds)?
                 .checked_mul(self.block_size)
