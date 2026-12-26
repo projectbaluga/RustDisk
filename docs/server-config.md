@@ -13,6 +13,8 @@ Save this as `rustdisk-server.conf`:
 target_name = iqn.2026-01.local.rustdisk:lab
 port = 3260
 max_recv_data_segment_length = 262144
+authentication = chap
+require_mutual_chap = no
 
 [client]
 initiator_name = iqn.2026-01.local.rustdisk:pc01
@@ -62,6 +64,8 @@ The `[server]` section is required and must appear once.
 | `target_name` | Yes | — | Target IQN advertised during login |
 | `port` | No | `3260` | TCP port bound on IPv4 loopback |
 | `max_recv_data_segment_length` | No | `262144` | Target receive segment limit, from 512 through 262144 bytes |
+| `authentication` | No | `none` | `none` (development-only) or `chap` (Windows Credential Manager-backed CHAP-MD5) |
+| `require_mutual_chap` | No | `no` | `yes` requires a separately provisioned target-side secret; valid only with `authentication = chap` |
 
 Add one or more `[client]` sections. Each section represents one initiator.
 
@@ -95,11 +99,45 @@ target is open. This prevents a second simultaneous session from writing to
 the same client overlay. Other clients can remain connected concurrently, up
 to the service limit of 32 sessions.
 
+## CHAP provisioning
+
+Credentials are never stored in this file. On Windows, provision one unique
+128-bit secret for every target/initiator pair from an elevated or otherwise
+authorized local session running as the same Windows account that will run
+RustDisk:
+
+```powershell
+rustdisk-server chap-provision-initiator iqn.2026-01.local.rustdisk:lab iqn.2026-01.local.rustdisk:pc01
+```
+
+The command stores the credential in that user's Windows Credential Manager
+and prints the secret once in `0x` hexadecimal format. Enter it into the
+initiator's CHAP secret field through a secure local session. Do not copy it
+into this config file, scripts, shell history, tickets, or logs.
+
+For mutual CHAP, create a distinct target-side secret:
+
+```powershell
+rustdisk-server chap-provision-target iqn.2026-01.local.rustdisk:lab
+```
+
+Configure that one-time value as the initiator's target-authentication secret,
+then set `require_mutual_chap = yes`. The initiator-side and target-side
+secrets must be different. Credential Manager access is scoped to the Windows
+user running the process; the service must run under the same account that
+owns the provisioned credentials. Use `validate-config` before starting the
+listener to verify that every required credential exists.
+
 ## Security and current protocol limits
 
-This command is a local development service only. It binds to `127.0.0.1`,
-currently uses unauthenticated `AuthMethod=None`, and must not be exposed to a
-LAN or the internet. CHAP, header/data digests, R2T/Data-Out write transfers,
-DHCP/ProxyDHCP, TFTP/iPXE, and Windows diskless boot validation are not yet
-implemented. A successful iSCSI login or block I/O test is not proof that
-Windows can complete a diskless boot.
+This is a local development service only. All listeners bind to `127.0.0.1`
+and must not be exposed to a LAN or the internet. The default
+`authentication = none` mode is unauthenticated and for development only.
+CHAP authenticates an initiator but does not encrypt iSCSI traffic. Header/data
+digests, task management, full session recovery, target/LUN ACL enforcement,
+DHCP/ProxyDHCP, TFTP/iPXE, Windows service installation, and physical Windows
+diskless-boot validation remain incomplete. A successful iSCSI login or block
+I/O test is not proof that Windows can complete a diskless boot. Do not change
+the listener binding to a non-loopback interface until network ACLs, protected
+credential lifecycle, digest policy, management-plane security, and an
+independent initiator interoperability review are complete.
