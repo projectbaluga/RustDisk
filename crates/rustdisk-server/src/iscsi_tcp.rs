@@ -63,6 +63,7 @@ pub fn serve_connection(
     let mut decoder = IscsiStreamDecoder::new(MAX_DATA_SEGMENT_LENGTH)?;
     let mut login = LoginSession::new(policy)?;
     let mut stat_sn = 0_u32;
+    let mut expected_cmd_sn = 0_u32;
     let mut read_buffer = [0_u8; READ_BUFFER_BYTES];
 
     loop {
@@ -80,13 +81,19 @@ pub fn serve_connection(
                     stream.write_all(&response.encode()?)?;
                     if login.is_full_feature() {
                         stat_sn = 1;
+                        expected_cmd_sn = login.next_cmd_sn();
                     }
                 }
                 0x01 => {
                     if !login.is_full_feature() {
                         return Err(IscsiTcpError::NotLoggedIn);
                     }
-                    let responses = handle_scsi_command(&mut target, &pdu, &mut stat_sn)?;
+                    let responses = handle_scsi_command(
+                        &mut target,
+                        &pdu,
+                        &mut stat_sn,
+                        &mut expected_cmd_sn,
+                    )?;
                     for response in responses {
                         stream.write_all(&response.encode()?)?;
                     }
@@ -95,7 +102,10 @@ pub fn serve_connection(
                     if !login.is_full_feature() {
                         return Err(IscsiTcpError::NotLoggedIn);
                     }
-                    let response = make_nop_in(&pdu, stat_sn);
+                    if pdu.header()[0] & 0x40 == 0 {
+                        consume_command_sequence(&pdu, &mut expected_cmd_sn, stat_sn)?;
+                    }
+                    let response = make_nop_in(&pdu, stat_sn, expected_cmd_sn);
                     stat_sn = stat_sn.wrapping_add(1);
                     stream.write_all(&response.encode()?)?;
                 }
@@ -103,12 +113,17 @@ pub fn serve_connection(
                     if !login.is_full_feature() {
                         return Err(IscsiTcpError::NotLoggedIn);
                     }
-                    let response = make_empty_text_response(&pdu, stat_sn);
+                    consume_command_sequence(&pdu, &mut expected_cmd_sn, stat_sn)?;
+                    let response = make_empty_text_response(&pdu, stat_sn, expected_cmd_sn);
                     stat_sn = stat_sn.wrapping_add(1);
                     stream.write_all(&response.encode()?)?;
                 }
                 0x06 => {
-                    let response = make_logout_response(&pdu, stat_sn);
+                    if !login.is_full_feature() {
+                        return Err(IscsiTcpError::NotLoggedIn);
+                    }
+                    consume_command_sequence(&pdu, &mut expected_cmd_sn, stat_sn)?;
+                    let response = make_logout_response(&pdu, stat_sn, expected_cmd_sn);
                     stream.write_all(&response.encode()?)?;
                     return Ok(());
                 }
@@ -122,11 +137,13 @@ fn handle_scsi_command(
     target: &mut ScsiTarget,
     request: &IscsiPdu,
     stat_sn: &mut u32,
+    expected_cmd_sn: &mut u32,
 ) -> Result<Vec<IscsiPdu>, IscsiTcpError> {
     let header = request.header();
-    if header[1] & 0x80 == 0 {
+    if header[0] & 0x40 != 0 || header[1] & 0x80 == 0 {
         return Err(IscsiTcpError::InvalidScsiCommand);
     }
+    let next_cmd_sn = consume_command_sequence(request, expected_cmd_sn, *stat_sn)?;
     if header[8..16].iter().any(|byte| *byte != 0) {
         return Err(IscsiTcpError::UnsupportedLun);
     }
@@ -162,15 +179,6 @@ fn handle_scsi_command(
     } else {
         target.execute(cdb, &[])
     };
-
-    let cmd_sn = u32::from_be_bytes(
-        header[24..28]
-            .try_into()
-            .map_err(|_| IscsiTcpError::InvalidScsiCommand)?,
-    );
-    let next_cmd_sn = cmd_sn
-        .checked_add(1)
-        .ok_or(IscsiTcpError::SequenceOverflow)?;
 
     if response.status == ScsiStatus::CheckCondition {
         let sense = encode_sense(response.sense.unwrap_or(ScsiSense {
@@ -294,23 +302,56 @@ fn check_condition(key: u8, asc: u8, ascq: u8) -> ScsiResponse {
     }
 }
 
-fn make_nop_in(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
+fn make_nop_in(request: &IscsiPdu, stat_sn: u32, next_cmd_sn: u32) -> IscsiPdu {
     let mut response = IscsiPdu::new(0x20); // NOP-In.
     response.header_mut()[1] = 0x80;
     response.header_mut()[8..16].copy_from_slice(&request.header()[8..16]);
     response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
     response.header_mut()[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
     response.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+    response.header_mut()[28..32].copy_from_slice(&next_cmd_sn.to_be_bytes());
+    response.header_mut()[32..36].copy_from_slice(&next_cmd_sn.to_be_bytes());
     response
 }
 
-fn next_command_window(request: &IscsiPdu) -> u32 {
-    u32::from_be_bytes(request.header()[24..28].try_into().unwrap_or([0; 4])).saturating_add(1)
+fn consume_command_sequence(
+    request: &IscsiPdu,
+    expected_cmd_sn: &mut u32,
+    stat_sn: u32,
+) -> Result<u32, IscsiTcpError> {
+    let cmd_sn = u32::from_be_bytes(
+        request.header()[24..28]
+            .try_into()
+            .map_err(|_| IscsiTcpError::InvalidScsiCommand)?,
+    );
+    if cmd_sn != *expected_cmd_sn {
+        return Err(IscsiTcpError::InvalidCommandSequence {
+            expected: *expected_cmd_sn,
+            actual: cmd_sn,
+        });
+    }
+    let exp_stat_sn = u32::from_be_bytes(
+        request.header()[28..32]
+            .try_into()
+            .map_err(|_| IscsiTcpError::InvalidScsiCommand)?,
+    );
+    if exp_stat_sn > stat_sn {
+        return Err(IscsiTcpError::InvalidStatSequence {
+            maximum: stat_sn,
+            actual: exp_stat_sn,
+        });
+    }
+    let next_cmd_sn = cmd_sn.checked_add(1).ok_or(IscsiTcpError::SequenceOverflow)?;
+    *expected_cmd_sn = next_cmd_sn;
+    Ok(next_cmd_sn)
 }
 
-fn make_empty_text_response(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
+fn make_empty_text_response(
+    request: &IscsiPdu,
+    stat_sn: u32,
+    next_cmd_sn: u32,
+) -> IscsiPdu {
     let mut response = IscsiPdu::new(0x24); // Text Response.
-    let next_cmd_sn = next_command_window(request);
     response.header_mut()[1] = 0x80;
     response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
     response.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
@@ -319,9 +360,12 @@ fn make_empty_text_response(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
     response
 }
 
-fn make_logout_response(request: &IscsiPdu, stat_sn: u32) -> IscsiPdu {
+fn make_logout_response(
+    request: &IscsiPdu,
+    stat_sn: u32,
+    next_cmd_sn: u32,
+) -> IscsiPdu {
     let mut response = IscsiPdu::new(0x26); // Logout Response.
-    let next_cmd_sn = next_command_window(request);
     response.header_mut()[1] = 0x80;
     response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
     response.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
@@ -351,6 +395,20 @@ pub enum IscsiTcpError {
     UnsupportedOpcode(u8),
     /// A sequence counter overflowed.
     SequenceOverflow,
+    /// Initiator CmdSN did not match the next expected command.
+    InvalidCommandSequence {
+        /// Next CmdSN expected by the target.
+        expected: u32,
+        /// CmdSN supplied by the initiator.
+        actual: u32,
+    },
+    /// Initiator acknowledged a StatSN that the target has not sent.
+    InvalidStatSequence {
+        /// Next StatSN available from the target.
+        maximum: u32,
+        /// ExpStatSN supplied by the initiator.
+        actual: u32,
+    },
 }
 
 impl From<io::Error> for IscsiTcpError {
@@ -563,6 +621,7 @@ mod tests {
 
         let mut logout = IscsiPdu::new(0x06);
         logout.header_mut()[16..20].copy_from_slice(&14_u32.to_be_bytes());
+        logout.header_mut()[24..28].copy_from_slice(&14_u32.to_be_bytes());
         client
             .write_all(&logout.encode().expect("encode logout"))
             .expect("send logout");
