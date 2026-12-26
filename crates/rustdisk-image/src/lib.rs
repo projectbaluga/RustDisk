@@ -1,10 +1,8 @@
-//! Read-only access to raw virtual-disk image files.
+//! Raw virtual-disk image access and transaction-journal primitives.
 //!
-//! Read-only raw-image access and durable transaction-journal primitives.
-//!
-//! The raw-image reader remains read-only. The transaction journal supports
-//! validated file-backed appends and recovery scanning, but does not yet replay
-//! committed writes into images or provide checkpoint retirement.
+//! The raw-image reader is read-only. The transaction journal supports
+//! validated file-backed appends and replay of committed writes during recovery.
+//! Journal checkpointing and retirement are not yet implemented.
 
 pub mod journal;
 pub mod transaction;
