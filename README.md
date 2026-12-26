@@ -6,7 +6,7 @@ RustDisk is an independent project to build a reliable, high-performance diskles
 
 RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, raw-image access, journal-backed writes, per-client copy-on-write disks, and an initial SCSI command processor. The SCSI processor is not yet connected to an iSCSI transport. Network serving, PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
+> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, raw-image access, journal-backed writes, per-client copy-on-write disks, a SCSI command processor, and a loopback-only iSCSI TCP prototype. The prototype supports restricted login and basic SCSI command PDUs, but not CHAP, digests, R2T/Data-Out, multi-session management, or LAN exposure. PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
 
 ## Product goals
 
@@ -68,7 +68,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. The storage crate now includes a journal-backed writable raw-image API and an initial `CowDisk` layer. Each client can use a separate overlay and journal; reads fall back to the shared base until a block is written, and persistent overlays are reconstructed from validated recovery transactions after reopening. Disposable overlays are removed when the disk handle closes. Multi-block COW writes are currently committed one block at a time, so they are not an all-or-nothing multi-block transaction. The server library also contains an initial SCSI command processor for basic direct-access disk commands. It is not yet wired to an iSCSI PDU/session implementation. Journal checkpoint/retirement, comprehensive fault-injection testing, and production crash-consistency validation remain outstanding. Network services and client boot are not yet implemented.
+The server executable provides `inspect-image` and `create-image` local image utilities, plus `serve-loopback` for one unauthenticated iSCSI session bound strictly to `127.0.0.1`. The loopback command is for local protocol development only and must not be exposed to a LAN. Each client disk uses a separate overlay and journal; reads fall back to the shared base until a block is written, and persistent overlays are reconstructed from validated recovery transactions after reopening. Disposable overlays are removed when the disk handle closes. Multi-block COW writes are currently committed one block at a time, so they are not an all-or-nothing multi-block transaction. The TCP prototype supports login, basic SCSI command handling, immediate write data, and segmented reads. CHAP, digests, R2T/Data-Out, multi-connection session handling, and LAN-ready authentication remain outstanding. Journal checkpoint/retirement, comprehensive fault-injection testing, and production crash-consistency validation also remain outstanding.
 
 ## Documentation
 
@@ -93,7 +93,7 @@ The server executable provides help/version output, read-only `inspect-image`, a
 
 - rustdisk-core — shared domain types and validated block geometry.
 - rustdisk-image — raw-image access, journal-backed writes, committed-transaction replay, and per-client copy-on-write overlays.
-- rustdisk-server — local CLI plus an initial SCSI command processor library; no network services are started.
+- rustdisk-server — local image CLI, SCSI command processor, bounded iSCSI framing/login modules, and a loopback-only one-session TCP target.
 
 ## Workspace commands
 
@@ -108,9 +108,9 @@ Run the server CLI:
 
     cargo run -p rustdisk-server -- --help
     cargo run -p rustdisk-server -- create-image ./images/lab.img 10737418240 512
-    cargo run -p rustdisk-server -- inspect-image ./images/lab.img
+    cargo run -p rustdisk-server -- inspect-image ./images/lab.img\n    cargo run -p rustdisk-server -- serve-loopback ./images/base.img ./overlays/client0.img ./overlays/client0.journal iqn.2026-01.local.rustdisk:client0 3260 512
 
-Image creation uses exclusive file creation and refuses to overwrite an existing path. The requested capacity must be positive and aligned to the selected logical block size. The GitHub Actions workflow checks Windows and Ubuntu builds. Passing CI validates the code and tests included in the scaffold; it does not validate network boot, iSCSI interoperability, Windows boot, or storage durability.
+Image creation uses exclusive file creation and refuses to overwrite an existing path. The requested capacity must be positive and aligned to the selected logical block size. `serve-loopback` accepts one session on IPv4 loopback only and exits after disconnect. Passing CI validates the code and tests included in the prototype; it does not validate LAN deployment, full iSCSI interoperability, PXE/network boot, Windows boot, or power-loss durability.
 
 ## Architecture principles
 
