@@ -273,25 +273,21 @@ mod tests {
 
     #[test]
     fn rejects_zero_image_size() {
-        assert!(parse_args(args(&[
-            "rustdisk-server",
-            "create-image",
-            "new.img",
-            "0"
-        ]))
-        .is_err());
+        assert!(parse_args(args(&["rustdisk-server", "create-image", "new.img", "0"])).is_err());
     }
 
     #[test]
     fn rejects_image_size_not_aligned_to_block_size() {
-        assert!(parse_args(args(&[
-            "rustdisk-server",
-            "create-image",
-            "new.img",
-            "513",
-            "512"
-        ]))
-        .is_err());
+        assert!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "create-image",
+                "new.img",
+                "513",
+                "512"
+            ]))
+            .is_err()
+        );
     }
 
     #[test]
