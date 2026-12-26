@@ -544,7 +544,7 @@ fn handle_scsi_command(
     let mut offset = 0_usize;
     let mut data_sn = 0_u32;
     while offset < data.len() {
-        let end = (offset + max_data_segment_length.min(MAX_DATA_SEGMENT_LENGTH)).min(data.len());
+        let end = (offset + max_data_segment_length).min(data.len());
         let final_segment = end == data.len();
         let mut pdu = IscsiPdu::new(0x25); // Data-In.
         pdu.header_mut()[1] = if final_segment {
