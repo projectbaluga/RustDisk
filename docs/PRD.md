@@ -3,7 +3,7 @@
 Version 1.0 | Initial baseline for review
 
 ## Summary
-RustDisk is a local-first diskless computing platform. It centralizes boot images and virtual disks, boots supported clients over a LAN, and isolates client writes from shared base images. The aim is not a screen-for-screen CCBoot clone; it is a measurable improvement in storage correctness, performance, recovery, observability, security, automation, and ease of operation.
+RustDisk is a local-first diskless computing platform. It centralizes boot images and virtual disks, boots supported clients over a LAN, and isolates client writes from shared base images. Its engineering priorities are storage correctness, performance, recovery, observability, security, automation, and ease of operation.
 
 ## Problem
 Organizations with fleets of similar PCs need standardized environments, central updates, reduced local-disk maintenance, and fast recovery. Diskless systems must handle boot storms, network/driver compatibility, storage latency, write isolation, and safe image maintenance.
@@ -34,7 +34,7 @@ Secondary: IT administrators, system integrators, MSPs, larger environments.
 10. Publish compatibility and benchmark evidence, not unsupported claims.
 
 ## Non-goals for MVP
-Full CCBoot parity; cloud control plane; multi-region storage; automatic GPU/NIC driver injection; universal Windows image portability; production HA/live failover; proprietary image format before raw-image validation; custom Windows kernel disk driver without separate feasibility/security/signing review; guaranteed support for every NIC/firmware/Windows build.
+cloud control plane; multi-region storage; automatic GPU/NIC driver injection; universal Windows image portability; production HA/live failover; proprietary image format before raw-image validation; custom Windows kernel disk driver without separate feasibility/security/signing review; guaranteed support for every NIC/firmware/Windows build.
 
 ## Target OS policy
 
@@ -80,10 +80,10 @@ Setup guides network/storage prerequisites. DHCP conflict warning before DHCP se
 ## Success measures
 MVP: at least one documented physical profile completes full Windows diskless boot; multiple clients share base with isolated writes; persistent/disposable behavior correct; recovery tests pass; base is unchanged; boot-stage diagnosis works; benchmark harness is repeatable.
 
-Competitive success: fair CCBoot comparison and measured improvement in at least one high-value area without unacceptable reliability/usability trade-off.
+Performance releases: every published result includes hardware, image, workload, cache state, test duration, repetitions, median, and tail latency. Improvements are evaluated against a recorded RustDisk baseline with no regression in data integrity or recovery.
 
 ## Constraints and assumptions
-Network boot depends on firmware/NIC/driver. Windows iSCSI continuation remains a critical unknown until tested. Target availability alone does not guarantee Windows boot. DHCP/PXE must coexist safely. Windows 11 Pro is the first host target. Public CCBoot docs do not reveal every proprietary detail.
+Network boot depends on firmware/NIC/driver. Windows iSCSI continuation remains a critical unknown until tested. Target availability alone does not guarantee Windows boot. DHCP/PXE must coexist safely. Windows 11 Pro is the first host target.
 
 ## Open decisions
 Physical NIC/hardware matrix; minimum/maximum 0.1 clients; default DHCP/ProxyDHCP workflow; overlay format and sector size; local authentication and recovery; license/commercial model; first customer segment feature priorities.

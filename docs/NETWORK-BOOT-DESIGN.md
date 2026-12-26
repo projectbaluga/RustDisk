@@ -81,4 +81,4 @@ Bind to configured interfaces; restrict assets; validate packet lengths/opcodes/
 | Failure | DHCP conflict/absence, missing TFTP, target outage, link loss |
 | Security | Malformed packets, unauthorized initiator/target |
 
-References: https://ipxe.org/sanboot ; https://www.rfc-editor.org/rfc/rfc7143 ; https://www.ccboot.com/wikis.htm
+Protocol references: https://ipxe.org/sanboot ; https://www.rfc-editor.org/rfc/rfc7143

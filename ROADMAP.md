@@ -4,7 +4,7 @@ Version 1.2 | Planning baseline | 2026-12-26
 
 ## Product north star
 
-Build an independently engineered diskless computing platform that is measurably better than CCBoot in selected performance, reliability, security, scalability, and operability dimensions.
+Build a reliable, high-performance network-boot and virtual-disk platform with measurable results for storage integrity, boot reliability, performance, security, scalability, and operability.
 
 End-to-end success means a supported physical client obtains PXE configuration, connects to a RustDisk remote disk, completes Windows boot, and performs isolated writes through a recoverable per-client overlay without changing the shared base image.
 
@@ -13,14 +13,14 @@ End-to-end success means a supported physical client obtains PXE configuration, 
 ## Current baseline
 
 - Product and engineering requirements are documented.
-- CCBoot's published server, storage, network, and client hardware guidance is captured in docs/REFERENCE-HARDWARE-PROFILES.md and used as RustDisk's initial test-profile baseline.
+- RustDisk's initial hardware planning and lab profiles are captured in docs/HARDWARE-SIZING.md.
 - Detailed iSCSI/SCSI, Windows host I/O, physical boot PoC, dependency/license, and compatibility drafts are in docs/.
 - A minimal dependency-free Cargo workspace exists with a core crate and placeholder server binary.
 - GitHub Actions Rust checks passed on Windows and Ubuntu; documentation checks also passed.
 - No functional PXE, iSCSI, block-storage, COW, dashboard, or Windows boot code exists yet.
 - No project-wide license has been selected.
 
-See docs/PHASE-0-READINESS.md for the current readiness gate and docs/REFERENCE-HARDWARE-PROFILES.md for the CCBoot-derived hardware sizing profiles. Do not ask the project owner to restate specifications that are already in the reference documentation.
+See docs/PHASE-0-READINESS.md for the current readiness gate and docs/HARDWARE-SIZING.md for provisional RustDisk lab profiles. These profiles are planning estimates, not certified requirements or capacity guarantees.
 
 ## Non-negotiable principles
 
@@ -33,7 +33,7 @@ See docs/PHASE-0-READINESS.md for the current readiness gate and docs/REFERENCE-
 7. Prefer open protocols; do not copy proprietary code or formats.
 8. Local and offline-capable operation; no mandatory cloud dependency.
 9. Windows 11 Pro x64 is the primary initial server-host target. Windows Server is optional.
-10. Performance claims require reproducible CCBoot comparisons.
+10. Publish performance claims only with reproducible, dated test evidence.
 
 ## Release strategy
 
@@ -49,9 +49,9 @@ Versions are quality gates, not calendar promises.
 
 ## Phase 0 — Product discovery and requirements
 
-Review CCBoot public docs and record edition/version/date. Separate facts, assumptions, unknowns, and proposals. Define target users, deployment topologies, client profiles, host/client OS matrix, PRD, SRS, architecture, threat model, test strategy, risk register, dependency/license audit, and benchmark method.
+Define target users, deployment topologies, client profiles, host/client OS matrix, PRD, SRS, architecture, threat model, test strategy, risk register, dependency/license audit, and benchmark method. Separate verified facts, assumptions, unknowns, and proposed behavior.
 
-Deliverables: PRD, SRS, competitive matrix, architecture baseline, ADRs, risk register, test plan.
+Deliverables: PRD, SRS, requirements coverage matrix, architecture baseline, ADRs, risk register, test plan.
 
 **Current status:** Initial documentation baseline is committed. Remaining Phase 0 work includes dependency selection, project license decision, hardware inventory, and Windows iSCSI boot feasibility. Scaffold CI is validated, but it does not close the boot or storage feasibility gates.
 
@@ -115,7 +115,7 @@ Add immutable versions, clone, snapshot, restore, branch-based maintenance, cand
 
 Exit: image updates can be validated/promoted/rolled back without changing active sessions unexpectedly.
 
-## Phase 10 — Advanced parity and differentiation
+## Phase 10 — Advanced capabilities and differentiation
 
 Candidate features: shared game disks, personal disks, client-local write-back, Hybrid SSD deployment, hardware profiles, NIC/GPU compatibility workflows, multi-NIC, storage pools, client agent, domain integration, automation SDK. Each feature needs requirements, security review, and acceptance tests.
 
@@ -135,9 +135,9 @@ Exit: P0 requirements verified; no unresolved critical/high data-loss or remote-
 
 Correctness, durability, security, performance, observability, compatibility, documentation, and licensing must be addressed in each phase.
 
-## Competitive measurement
+## Benchmark methodology
 
-Use identical server/client hardware, firmware, OS image, NICs, switch, network, workload, cache state, and run duration. Repeat runs; report median and tail behavior. Measure PXE-to-bootloader, Windows boot, boot storms, random/sequential throughput, IOPS, p50/p95/p99 latency, CPU/RAM/client, network retransmits, cache hit ratio, write-back use, recovery time, and data correctness. No blanket superiority claim without dated reproducible results.
+Use fixed server/client hardware, firmware, OS image, NICs, switch, network, workload, cache state, and run duration. Repeat runs; report median and tail behavior. Measure PXE-to-bootloader, Windows boot, boot storms, random/sequential throughput, IOPS, p50/p95/p99 latency, CPU/RAM/client, network retransmits, cache hit ratio, write-back use, recovery time, and data correctness. Publish the exact test setup and raw results; do not make claims without reproducible evidence.
 
 ## Critical risks
 
@@ -153,7 +153,7 @@ Use identical server/client hardware, firmware, OS image, NICs, switch, network,
 
 ## Immediate order
 
-1. Use the CCBoot-derived hardware profiles as the default lab/test baseline and document any deviation in the test report.
+1. Use the RustDisk hardware planning profiles as the initial lab baseline and document any deviation in each test report.
 2. Audit candidate iSCSI implementations against the detailed protocol matrix and Windows build.
 3. Confirm the project license and third-party distribution model.
 4. Run the physical Windows boot PoC using the reference hardware profile and record a GO/CONDITIONAL GO/NO-GO report.

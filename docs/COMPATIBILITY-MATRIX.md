@@ -76,9 +76,9 @@ Do not use labels such as “all UEFI PCs supported” or “all Intel/Realtek N
 - **Unsupported:** intentionally out of scope or known not to work.
 - **Unknown:** not enough evidence.
 
-## 7. CCBoot-derived server hardware profiles
+## 7. Hardware sizing and capacity claims
 
-See [Reference Hardware Profiles](REFERENCE-HARDWARE-PROFILES.md) for CCBoot's published CPU/RAM/storage/network sizing examples and the proposed RustDisk test classes. The reference is not a RustDisk-certified minimum or performance guarantee. CCBoot's general RAM table and individual hardware examples do not perfectly align; preserve both as cited references and validate RustDisk independently.
+See [RustDisk Hardware Sizing](HARDWARE-SIZING.md) for provisional server planning tiers, storage-role guidance, network planning, and client test profiles. These are engineering estimates for arranging lab tests, not certified minimums or guaranteed capacity. Release support must be based on measured results from exact hardware and workload configurations.
 
 ## 8. Release matrix policy
 

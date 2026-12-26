@@ -4,7 +4,7 @@
 
 RustDisk is an independent project to build a reliable, high-performance diskless computing platform for gaming centers, schools, laboratories, and managed PC environments.
 
-The ambition is not to reproduce CCBoot screen-for-screen. The goal is to build a better platform through measurable improvements in storage correctness, boot reliability, I/O performance, observability, security, automation, and ease of operation.
+RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
 > **Project status: Planning baseline and minimal Rust scaffold.** RustDisk is not production-ready. Windows diskless boot, an iSCSI target, virtual block storage, copy-on-write overlays, and write-back recovery have not yet been implemented or proven.
 
@@ -69,11 +69,10 @@ The current binary is only a scaffold. It explicitly reports that no network or 
 
 - [Master roadmap](ROADMAP.md)
 - [Phase 0 readiness and open decisions](docs/PHASE-0-READINESS.md)
-- [Reference hardware profiles based on CCBoot](docs/REFERENCE-HARDWARE-PROFILES.md)
+- [RustDisk hardware sizing](docs/HARDWARE-SIZING.md)
 - [Product requirements (PRD)](docs/PRD.md)
 - [Software requirements (SRS)](docs/SRS.md)
 - [High-level architecture](docs/ARCHITECTURE.md)
-- [CCBoot competitive analysis](docs/COMPETITIVE-ANALYSIS.md)
 - [iSCSI/SCSI implementation specification](docs/ISCSI-SCSI-SPEC.md)
 - [Storage and COW design](docs/STORAGE-DESIGN.md)
 - [Windows host I/O design](docs/WINDOWS-HOST-IO.md)
@@ -118,14 +117,13 @@ The GitHub Actions workflow has passed on Windows and Ubuntu for the current sca
 
 ## References
 
-- CCBoot documentation: https://www.ccboot.com/wikis.htm
 - iPXE SAN boot: https://ipxe.org/cmd/sanboot
 - iPXE licensing: https://www.ipxe.org/licensing
 - iSCSI protocol, RFC 7143: https://www.rfc-editor.org/rfc/rfc7143
 - Microsoft iSCSI boot component testing: https://learn.microsoft.com/en-us/windows-hardware/test/hlk/testref/iscsi-boot-component-testing-prerequisites
 - Microsoft Windows file buffering: https://learn.microsoft.com/en-us/windows/win32/fileio/file-buffering
 
-CCBoot is a competitive reference, not a source of proprietary code or undocumented formats. Third-party software and boot artifacts require a license review before distribution.
+Third-party software and boot artifacts require a license review before distribution.
 
 ## License
 

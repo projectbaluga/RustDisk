@@ -36,11 +36,13 @@ Use a dedicated isolated VLAN/switch. Do not enable RustDisk DHCP on a productio
 - Local recovery media for client
 - Packet capture capability
 
-## 5. Reference test hardware profiles
+## 5. Initial RustDisk test hardware profile
 
-Use docs/REFERENCE-HARDWARE-PROFILES.md as the default planning baseline rather than asking the project owner to supply a new hardware specification. For the first PoC, select the small 0–20 client class as the reference profile: 32 GB server RAM, a modern multi-core desktop/server-class CPU, separate OS/image/write-back storage where available, and a wired 10GbE server uplink reference. Use a PXE-capable UEFI client with wired 1GbE or faster. This is a CCBoot-derived test profile, not a RustDisk minimum or certified configuration.
+Use docs/HARDWARE-SIZING.md as the default planning baseline. For the first PoC, use the validation profile: a modern multi-core server CPU, 32 GB RAM, a dedicated SSD/NVMe for the disposable raw test image and overlay data, and a wired 10GbE server link where available. A wired 1GbE UEFI client is sufficient for initial boot-path validation; use faster client links for throughput testing.
 
-For subsequent scale tests, use the documented 20–30, 30–60, 60–100 and 100–200 client profiles. Exact drive models in CCBoot examples are illustrative, not mandatory. Record any deviation from the reference profile and measure actual throughput/latency.
+This is a provisional RustDisk lab profile, not a certified minimum or a promise of client capacity. Record the exact components and any deviations in the test report.
+
+For subsequent load tests, use the client-count test bands in docs/HARDWARE-SIZING.md. Increase the number of concurrent clients only after single-client boot, storage correctness, and recovery tests pass.
 
 ## 6. Experiment stages
 
