@@ -6,6 +6,9 @@
 use rustdisk_core::block::BlockRange;
 use rustdisk_image::cow::{CowDisk, CowDiskError};
 
+/// Maximum single-command data transfer accepted by the initial target.
+pub const MAX_SCSI_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
+
 /// SCSI status returned for one command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScsiStatus {
@@ -280,9 +283,10 @@ impl ScsiTarget {
 }
 
 fn transfer_length(blocks: u64, block_size: u32) -> Option<usize> {
-    usize::try_from(blocks)
+    let length = usize::try_from(blocks)
         .ok()
-        .and_then(|count| count.checked_mul(block_size as usize))
+        .and_then(|count| count.checked_mul(block_size as usize))?;
+    (length <= MAX_SCSI_TRANSFER_BYTES).then_some(length)
 }
 
 fn storage_error(error: CowDiskError) -> ScsiResponse {
@@ -432,6 +436,15 @@ mod tests {
         let response = target.execute(&read, &[]);
         assert_eq!(response.status, ScsiStatus::Good);
         assert_eq!(response.data, vec![0xBC; 512]);
+    }
+
+    #[test]
+    fn rejects_transfer_above_the_configured_command_limit() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let response = target.execute(&cdb16(0x88, 0, 32_769), &[]);
+        assert_eq!(response.status, ScsiStatus::CheckCondition);
+        assert_eq!(response.sense.expect("sense").asc, 0x24);
     }
 
     #[test]
