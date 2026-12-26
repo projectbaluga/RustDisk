@@ -9,9 +9,7 @@ use std::fmt;
 
 use zeroize::Zeroize;
 
-use crate::chap::{
-    CHAP_SECRET_BYTES, ChapAuthConfig, ChapCredentialStore, ChapError, ChapSecret,
-};
+use crate::chap::{CHAP_SECRET_BYTES, ChapAuthConfig, ChapCredentialStore, ChapError, ChapSecret};
 
 const CREDENTIAL_SERVICE: &str = "com.projectbaluga.rustdisk.iscsi.chap.v1";
 const RECORD_MAGIC: &[u8; 8] = b"RDSCHAP1";
@@ -224,15 +222,11 @@ fn parse_record<'a>(
 
     let role = record[RECORD_MAGIC.len()];
     let target_len_start = RECORD_MAGIC.len() + 1;
-    let target_len = u16::from_be_bytes([
-        record[target_len_start],
-        record[target_len_start + 1],
-    ]) as usize;
+    let target_len =
+        u16::from_be_bytes([record[target_len_start], record[target_len_start + 1]]) as usize;
     let initiator_len_start = target_len_start + 2;
-    let initiator_len = u16::from_be_bytes([
-        record[initiator_len_start],
-        record[initiator_len_start + 1],
-    ]) as usize;
+    let initiator_len =
+        u16::from_be_bytes([record[initiator_len_start], record[initiator_len_start + 1]]) as usize;
     if target_len > MAX_IQN_BYTES
         || initiator_len > MAX_IQN_BYTES
         || target_len == 0
@@ -295,18 +289,15 @@ mod platform {
     use zeroize::Zeroize;
 
     use super::{
-        ChapVaultError, CredentialIdentity, ChapSecret, credential_entry_name, encode_record,
+        ChapSecret, ChapVaultError, CredentialIdentity, credential_entry_name, encode_record,
         parse_record,
     };
 
     static CREDENTIAL_MANAGER_LOCK: Mutex<()> = Mutex::new(());
 
     fn entry(identity: CredentialIdentity<'_>) -> Result<Entry, ChapVaultError> {
-        Entry::new(
-            super::CREDENTIAL_SERVICE,
-            &credential_entry_name(identity),
-        )
-        .map_err(|_| ChapVaultError::StoreUnavailable)
+        Entry::new(super::CREDENTIAL_SERVICE, &credential_entry_name(identity))
+            .map_err(|_| ChapVaultError::StoreUnavailable)
     }
 
     pub(super) fn store(
@@ -335,9 +326,7 @@ mod platform {
         result
     }
 
-    pub(super) fn load(
-        identity: &CredentialIdentity<'_>,
-    ) -> Result<ChapSecret, ChapVaultError> {
+    pub(super) fn load(identity: &CredentialIdentity<'_>) -> Result<ChapSecret, ChapVaultError> {
         let _guard = CREDENTIAL_MANAGER_LOCK
             .lock()
             .map_err(|_| ChapVaultError::StoreUnavailable)?;
@@ -346,10 +335,9 @@ mod platform {
             KeyringError::NoEntry => ChapVaultError::CredentialNotFound,
             _ => ChapVaultError::StoreUnavailable,
         })?;
-        let result = parse_record(&record, *identity)
-            .and_then(|bytes| ChapSecret::from_bytes(bytes).map_err(|_| {
-                ChapVaultError::InvalidCredentialRecord
-            }));
+        let result = parse_record(&record, *identity).and_then(|bytes| {
+            ChapSecret::from_bytes(bytes).map_err(|_| ChapVaultError::InvalidCredentialRecord)
+        });
         record.zeroize();
         result
     }
@@ -375,7 +363,7 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::{ChapVaultError, CredentialIdentity, ChapSecret};
+    use super::{ChapSecret, ChapVaultError, CredentialIdentity};
 
     pub(super) fn store(
         _identity: &CredentialIdentity<'_>,
@@ -384,9 +372,7 @@ mod platform {
         Err(ChapVaultError::UnsupportedPlatform)
     }
 
-    pub(super) fn load(
-        _identity: &CredentialIdentity<'_>,
-    ) -> Result<ChapSecret, ChapVaultError> {
+    pub(super) fn load(_identity: &CredentialIdentity<'_>) -> Result<ChapSecret, ChapVaultError> {
         Err(ChapVaultError::UnsupportedPlatform)
     }
 
@@ -438,8 +424,8 @@ mod tests {
 
     #[test]
     fn credential_record_rejects_corrupt_lengths_and_magic() {
-        let identity = CredentialIdentity::target("iqn.2026-01.local.rustdisk:target0")
-            .expect("valid target");
+        let identity =
+            CredentialIdentity::target("iqn.2026-01.local.rustdisk:target0").expect("valid target");
         let secret = ChapSecret::from_bytes(b"0123456789abcdef").expect("secret");
         let mut record = encode_record(identity, &secret);
         record[0] ^= 1;
@@ -462,8 +448,8 @@ mod tests {
             "iqn.1991-05.com.example:pc01",
         )
         .expect("valid initiator");
-        let target = CredentialIdentity::target("iqn.2026-01.local.rustdisk:target0")
-            .expect("valid target");
+        let target =
+            CredentialIdentity::target("iqn.2026-01.local.rustdisk:target0").expect("valid target");
         assert_eq!(
             credential_entry_name(initiator),
             credential_entry_name(initiator)
