@@ -72,6 +72,15 @@ impl ChapSecret {
         Ok(Self(bytes))
     }
 
+    /// Returns a one-time provisioning representation for an interactive operator.
+    ///
+    /// Callers must avoid logs, shell history, and redirected output. Normal
+    /// authentication never needs to reveal a stored secret.
+    #[must_use]
+    pub fn expose_once(&self) -> String {
+        encode_binary_value(&self.0)
+    }
+
     /// Creates a secret from exactly 16 externally generated random bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChapError> {
         let secret = bytes
