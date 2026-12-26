@@ -145,16 +145,22 @@ impl CowDisk {
         let mut modified_blocks = HashSet::new();
         for transaction in overlay.recovered_transactions() {
             for write in &transaction.writes {
-                if write.byte_offset % logical_block_size_bytes as u64 != 0
-                    || write.payload.len() != block_size
+                if write.byte_offset % u64::from(logical_block_size_bytes) != 0
+                    || write.payload.is_empty()
+                    || write.payload.len() % block_size != 0
                 {
                     return Err(CowDiskError::UnalignedWrite);
                 }
-                let block = write.byte_offset / logical_block_size_bytes as u64;
-                if block >= capacity_blocks {
+                let start_block = write.byte_offset / u64::from(logical_block_size_bytes);
+                let block_count = u64::try_from(write.payload.len() / block_size)
+                    .map_err(|_| CowDiskError::RangeOutOfBounds)?;
+                let end_block = start_block
+                    .checked_add(block_count)
+                    .ok_or(CowDiskError::RangeOutOfBounds)?;
+                if end_block > capacity_blocks {
                     return Err(CowDiskError::RangeOutOfBounds);
                 }
-                modified_blocks.insert(block);
+                modified_blocks.extend(start_block..end_block);
             }
         }
 
