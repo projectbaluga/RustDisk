@@ -1,6 +1,6 @@
 # RustDisk iSCSI and SCSI Implementation Specification
 
-Version 0.2-draft | Initial SCSI command processor subset implemented; iSCSI transport and interoperability remain unimplemented.
+Version 0.3-draft | Initial loopback-only TCP iSCSI prototype with restricted login and SCSI command transport; full interoperability remains unproven.
 
 ## 1. Scope and role
 
@@ -8,7 +8,7 @@ RustDisk is the iSCSI target. The physical client or boot environment is the iSC
 
 A successful single READ/WRITE demo is not proof of general-purpose iSCSI compliance. The target must correctly implement its negotiated profile, command sequencing, task/status/sense behavior, and flush semantics for every supported initiator.
 
-The current codebase includes a bounded PDU framing module that decodes the 48-byte Basic Header Segment, Additional Header Segment, data segment length, and alignment padding. It handles fragmented and coalesced TCP byte streams at the framing boundary. A restricted two-stage login negotiation state machine is also implemented: it accepts AuthMethod=None only when the caller explicitly marks the policy loopback-only, negotiates HeaderDigest=None/DataDigest=None, one connection, and ErrorRecoveryLevel 0. CHAP, digest verification, command sequencing, full session state, and TCP listener integration are not implemented; this unauthenticated policy must never be exposed to a shared or untrusted LAN.
+The current codebase includes bounded PDU framing and an incremental TCP stream decoder. A restricted two-stage login negotiation state machine is connected to a loopback-only TCP listener. The prototype supports login, SCSI Command PDUs, Data-In reads, immediate-data writes up to the negotiated first-burst limit, NOP-Out, Text Response, and Logout. It accepts AuthMethod=None only after checking that the peer address is loopback, and negotiates HeaderDigest=None/DataDigest=None, one connection, and ErrorRecoveryLevel 0. CHAP, digest verification, R2T/Data-Out, robust CmdSN/StatSN window validation, multi-connection sessions, and LAN exposure are not implemented. This unauthenticated policy must never be exposed to a shared or untrusted LAN.
 
 Normative protocol reference: https://www.rfc-editor.org/rfc/rfc7143
 
@@ -21,7 +21,7 @@ Keep the first vertical slice intentionally narrow:
 - ErrorRecoveryLevel 0 initially; reconnect/re-login is a new session unless recovery is explicitly implemented.
 - No Multiple Connections per Session in the first prototype.
 - No multipath or failover claim in the first prototype.
-- Digest options are negotiated and only options actually advertised are implemented.
+- The prototype advertises only HeaderDigest=None and DataDigest=None; digest support is disabled.
 - Bound connections, sessions, command queue depth, PDU size, and transfer size.
 - CHAP and initiator ACL are required before exposing targets on a shared/untrusted LAN. An isolated lab profile may start with strict interface/IP allow-listing.
 
@@ -79,7 +79,7 @@ This is a candidate baseline for a direct-access block LUN, not an assertion tha
 | WRITE (10)/(16) | Implemented | Full-block overlay writes; multi-block writes are currently committed one block at a time |
 | SYNCHRONIZE CACHE (10)/(16) | Implemented conservatively | Accepted because each overlay block write is journal-committed and synced before completion |
 | MODE SENSE (6)/(10) | Conservative | Report only supported pages |
-| REPORT LUNS | Implement | Only exposed LUNs |
+| REPORT LUNS | Not implemented | Future extension for multi-LUN support |
 | START STOP UNIT | Safe behavior | Must not power down shared server media |
 | PREVENT/ALLOW MEDIUM REMOVAL | Implement or defined unsupported | Never pretend removable-media semantics |
 | UNMAP | Defer unless required | Must map to safe deallocation/zero behavior |
@@ -87,7 +87,7 @@ This is a candidate baseline for a direct-access block LUN, not an assertion tha
 | Persistent Reservation IN/OUT | Defer for single-server MVP unless required | Required before PR-based clustered ownership claims |
 | COMPARE AND WRITE | Defer unless required | Requires atomic block semantics |
 
-For unsupported commands, return a CHECK CONDITION with ILLEGAL REQUEST. The initial command processor returns typed sense fields and supports fixed-format REQUEST SENSE; descriptor sense and iSCSI response integration are not implemented yet. Single-command data transfers are capped at 16 MiB until the transport layer can stream bounded segments. Never return GOOD while silently ignoring an operation that changes data or device state.
+For unsupported commands, return a CHECK CONDITION with ILLEGAL REQUEST. The command processor returns typed sense fields, the TCP layer encodes fixed-format sense data, and REQUEST SENSE is supported. Descriptor sense is not implemented. The SCSI command layer caps a single transfer at 16 MiB; TCP Data-In is segmented to 256 KiB and immediate writes are limited to the 64 KiB first burst. R2T/Data-Out is not implemented. Never return GOOD while silently ignoring an operation that changes data or device state.
 
 ## 5. Status, sense, and unit attention
 
