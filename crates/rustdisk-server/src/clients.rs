@@ -87,18 +87,13 @@ impl ClientTargetRegistry {
         let mut base_paths = Vec::new();
 
         for mut config in configs {
-            if config.initiator_name.trim().is_empty()
-                || config.initiator_name.contains('\0')
-            {
+            if config.initiator_name.trim().is_empty() || config.initiator_name.contains('\0') {
                 return Err(ClientRegistryError::InvalidInitiatorName);
             }
 
-            let base = normalized_path(&config.base_image_path)
-                .map_err(ClientRegistryError::Io)?;
-            let overlay = normalized_path(&config.overlay_path)
-                .map_err(ClientRegistryError::Io)?;
-            let journal = normalized_path(&config.journal_path)
-                .map_err(ClientRegistryError::Io)?;
+            let base = normalized_path(&config.base_image_path).map_err(ClientRegistryError::Io)?;
+            let overlay = normalized_path(&config.overlay_path).map_err(ClientRegistryError::Io)?;
+            let journal = normalized_path(&config.journal_path).map_err(ClientRegistryError::Io)?;
 
             if base == overlay
                 || base == journal
@@ -149,10 +144,7 @@ impl ClientTargetRegistry {
     /// Each call acquires that client's journal lock. A second simultaneous
     /// session for the same client is rejected by the storage lock instead of
     /// sharing a writable overlay handle.
-    pub fn open_target(
-        &self,
-        initiator_name: &str,
-    ) -> Result<ScsiTarget, ClientRegistryError> {
+    pub fn open_target(&self, initiator_name: &str) -> Result<ScsiTarget, ClientRegistryError> {
         let config = self
             .clients
             .get(initiator_name)
@@ -181,10 +173,7 @@ fn normalized_path(path: &Path) -> io::Result<PathBuf> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let file_name = path.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "storage path must name a file",
-        )
+        io::Error::new(io::ErrorKind::InvalidInput, "storage path must name a file")
     })?;
     Ok(fs::canonicalize(parent)?.join(file_name))
 }
@@ -266,8 +255,16 @@ mod tests {
     fn routes_clients_to_isolated_persistent_overlays() {
         let files = Files::new();
         let registry = ClientTargetRegistry::new([
-            files.config("iqn.rustdisk:client-a", files.overlay_a.clone(), files.journal_a.clone()),
-            files.config("iqn.rustdisk:client-b", files.overlay_b.clone(), files.journal_b.clone()),
+            files.config(
+                "iqn.rustdisk:client-a",
+                files.overlay_a.clone(),
+                files.journal_a.clone(),
+            ),
+            files.config(
+                "iqn.rustdisk:client-b",
+                files.overlay_b.clone(),
+                files.journal_b.clone(),
+            ),
         ])
         .expect("create registry");
         assert_eq!(registry.len(), 2);
@@ -276,7 +273,10 @@ mod tests {
             .open_target("iqn.rustdisk:client-a")
             .expect("open client A");
         let write = cdb10(0x2A, 3);
-        assert_eq!(client_a.execute(&write, &[0xA6; 512]).status, super::super::scsi::ScsiStatus::Good);
+        assert_eq!(
+            client_a.execute(&write, &[0xA6; 512]).status,
+            super::super::scsi::ScsiStatus::Good
+        );
         drop(client_a);
 
         let mut client_b = registry
@@ -300,8 +300,16 @@ mod tests {
     fn rejects_shared_mutable_paths_between_clients() {
         let files = Files::new();
         let registry = ClientTargetRegistry::new([
-            files.config("iqn.rustdisk:client-a", files.overlay_a.clone(), files.journal_a.clone()),
-            files.config("iqn.rustdisk:client-b", files.overlay_a.clone(), files.journal_b.clone()),
+            files.config(
+                "iqn.rustdisk:client-a",
+                files.overlay_a.clone(),
+                files.journal_a.clone(),
+            ),
+            files.config(
+                "iqn.rustdisk:client-b",
+                files.overlay_a.clone(),
+                files.journal_b.clone(),
+            ),
         ]);
         assert!(matches!(
             registry,
@@ -329,8 +337,16 @@ mod tests {
     fn rejects_duplicate_initiator_names() {
         let files = Files::new();
         let registry = ClientTargetRegistry::new([
-            files.config("iqn.rustdisk:client-a", files.overlay_a.clone(), files.journal_a.clone()),
-            files.config("iqn.rustdisk:client-a", files.overlay_b.clone(), files.journal_b.clone()),
+            files.config(
+                "iqn.rustdisk:client-a",
+                files.overlay_a.clone(),
+                files.journal_a.clone(),
+            ),
+            files.config(
+                "iqn.rustdisk:client-a",
+                files.overlay_b.clone(),
+                files.journal_b.clone(),
+            ),
         ]);
         assert!(matches!(
             registry,
