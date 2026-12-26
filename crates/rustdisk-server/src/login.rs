@@ -172,8 +172,7 @@ impl LoginSession {
         let next_cmd_sn = cmd_sn.checked_add(1).ok_or(LoginError::SequenceOverflow)?;
         let mut response = IscsiPdu::new(0x23); // Login Response.
         let response_stage = if transit { next_stage } else { current_stage };
-        response.header_mut()[1] =
-            (u8::from(transit) << 7) | (current_stage << 2) | response_stage;
+        response.header_mut()[1] = (u8::from(transit) << 7) | (current_stage << 2) | response_stage;
         response.header_mut()[2] = 0;
         response.header_mut()[3] = 0;
         if let Some(isid) = self.isid {
@@ -264,7 +263,10 @@ fn validate_none_digest(
     parameters: &BTreeMap<String, String>,
     key: &'static str,
 ) -> Result<(), LoginError> {
-    if parameters.get(key).is_some_and(|value| !offers(Some(value), "None")) {
+    if parameters
+        .get(key)
+        .is_some_and(|value| !offers(Some(value), "None"))
+    {
         return Err(LoginError::UnsupportedDigest);
     }
     Ok(())
@@ -276,7 +278,9 @@ fn validate_numeric_parameter(
     supported: u32,
 ) -> Result<(), LoginError> {
     if let Some(value) = parameters.get(key) {
-        let parsed = value.parse::<u32>().map_err(|_| LoginError::InvalidParameter(key))?;
+        let parsed = value
+            .parse::<u32>()
+            .map_err(|_| LoginError::InvalidParameter(key))?;
         if parsed != supported {
             return Err(LoginError::InvalidParameter(key));
         }
@@ -289,10 +293,17 @@ fn parse_text_segment(data: &[u8]) -> Result<BTreeMap<String, String>, LoginErro
         return Err(LoginError::MalformedText);
     }
     let mut parameters = BTreeMap::new();
-    for entry in data.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+    for entry in data
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
         let entry = std::str::from_utf8(entry).map_err(|_| LoginError::MalformedText)?;
         let (key, value) = entry.split_once('=').ok_or(LoginError::MalformedText)?;
-        if key.is_empty() || parameters.insert(key.to_owned(), value.to_owned()).is_some() {
+        if key.is_empty()
+            || parameters
+                .insert(key.to_owned(), value.to_owned())
+                .is_some()
+        {
             return Err(LoginError::DuplicateKey(key.to_owned()));
         }
     }
@@ -343,7 +354,11 @@ mod tests {
 
     fn response_parameters(pdu: &IscsiPdu) -> BTreeMap<String, String> {
         let mut result = BTreeMap::new();
-        for entry in pdu.data_segment().split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+        for entry in pdu
+            .data_segment()
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
             let text = std::str::from_utf8(entry).expect("UTF-8 response");
             let (key, value) = text.split_once('=').expect("key/value");
             result.insert(key.to_owned(), value.to_owned());
@@ -365,7 +380,10 @@ mod tests {
             session.initiator_name(),
             Some("iqn.1991-05.com.example:client0")
         );
-        assert_eq!(response_parameters(&response).get("AuthMethod").unwrap(), "None");
+        assert_eq!(
+            response_parameters(&response).get("AuthMethod").unwrap(),
+            "None"
+        );
     }
 
     #[test]
@@ -376,16 +394,22 @@ mod tests {
             .handle_login_request(&request(0, 1, true, &text))
             .expect("security negotiation");
 
-        let operational = "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0";
+        let operational =
+            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0";
         let response = session
             .handle_login_request(&request(1, 3, true, operational))
             .expect("operational negotiation");
 
         assert_eq!(session.stage(), LoginStage::FullFeature);
         assert!(session.is_full_feature());
-        assert_eq!(u16::from_be_bytes([response.header()[14], response.header()[15]]), 1);
         assert_eq!(
-            response_parameters(&response).get("MaxRecvDataSegmentLength").unwrap(),
+            u16::from_be_bytes([response.header()[14], response.header()[15]]),
+            1
+        );
+        assert_eq!(
+            response_parameters(&response)
+                .get("MaxRecvDataSegmentLength")
+                .unwrap(),
             "262144"
         );
     }
