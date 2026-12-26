@@ -8,6 +8,8 @@ RustDisk is the iSCSI target. The physical client or boot environment is the iSC
 
 A successful single READ/WRITE demo is not proof of general-purpose iSCSI compliance. The target must correctly implement its negotiated profile, command sequencing, task/status/sense behavior, and flush semantics for every supported initiator.
 
+The current codebase includes a bounded PDU framing module that decodes the 48-byte Basic Header Segment, Additional Header Segment, data segment length, and alignment padding. It handles fragmented and coalesced TCP byte streams at the framing boundary. Header/DataDigest verification, login negotiation, connection/session state, command sequencing, and TCP listener integration are not implemented yet; the future session layer must not negotiate unsupported digest options.
+
 Normative protocol reference: https://www.rfc-editor.org/rfc/rfc7143
 
 ## 2. Initial prototype profile
