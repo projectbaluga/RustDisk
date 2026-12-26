@@ -385,6 +385,21 @@ impl FileTransactionJournal {
         ))
     }
 
+    /// Opens the journal, recovers its committed transactions into the image,
+    /// and returns the locked journal for subsequent appends.
+    ///
+    /// Recovery is replayed from the beginning on every open. Because each
+    /// transaction consists of absolute byte-range replacements, this is safe
+    /// to repeat after interruption. The journal is retained unchanged.
+    pub fn open_with_image_recovery(
+        journal_path: impl AsRef<Path>,
+        image_path: impl AsRef<Path>,
+    ) -> Result<Self, TransactionError> {
+        let (journal, committed) = Self::open(journal_path)?;
+        replay_committed_transactions(image_path, &committed)?;
+        Ok(journal)
+    }
+
     /// Appends a complete transaction using separate data and commit barriers.
     ///
     /// Begin and Write frames are written and synced first. The Commit frame is
@@ -818,6 +833,46 @@ mod tests {
         assert_eq!(twice, once);
 
         std::fs::remove_file(path).expect("remove image");
+    }
+
+    #[test]
+    fn opening_with_recovery_replays_journal_before_returning() {
+        use super::{FileTransactionJournal, TransactionWrite};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let stem = format!("rustdisk-open-recovery-{}-{id}", std::process::id());
+        let journal_path = std::env::temp_dir().join(format!("{stem}.log"));
+        let image_path = std::env::temp_dir().join(format!("{stem}.img"));
+        std::fs::write(&image_path, vec![0_u8; 4096]).expect("create image");
+
+        {
+            let (journal, _) =
+                FileTransactionJournal::open(&journal_path).expect("open journal");
+            journal
+                .append_transaction(
+                    501,
+                    &[TransactionWrite {
+                        byte_offset: 1024,
+                        payload: b"recovered".to_vec(),
+                    }],
+                )
+                .expect("commit image write");
+        }
+
+        let journal = FileTransactionJournal::open_with_image_recovery(
+            &journal_path,
+            &image_path,
+        )
+        .expect("open and replay image");
+        assert_eq!(
+            &std::fs::read(&image_path).expect("read recovered image")[1024..1033],
+            b"recovered"
+        );
+        drop(journal);
+
+        std::fs::remove_file(journal_path).expect("remove journal");
+        std::fs::remove_file(image_path).expect("remove image");
     }
 
     #[test]
