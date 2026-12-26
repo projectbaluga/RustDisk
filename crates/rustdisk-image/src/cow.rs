@@ -240,19 +240,18 @@ impl CowDisk {
             return Err(CowDiskError::RangeOutOfBounds);
         }
 
+        let byte_offset = start_block
+            .checked_mul(self.block_size as u64)
+            .ok_or(CowDiskError::RangeOutOfBounds)?;
+
+        // Commit the complete SCSI/COW write as one journal transaction. This
+        // prevents a failed multi-block command from exposing only a prefix.
+        self.overlay
+            .as_ref()
+            .ok_or(CowDiskError::GeometryMismatch)?
+            .write_bytes(byte_offset, payload)?;
+
         for index in 0..count {
-            let source_offset = usize::try_from(index)
-                .map_err(|_| CowDiskError::RangeOutOfBounds)?
-                .checked_mul(self.block_size)
-                .ok_or(CowDiskError::RangeOutOfBounds)?;
-            let block_payload = &payload[source_offset..source_offset + self.block_size];
-            let byte_offset = (start_block + index)
-                .checked_mul(self.block_size as u64)
-                .ok_or(CowDiskError::RangeOutOfBounds)?;
-            self.overlay
-                .as_ref()
-                .ok_or(CowDiskError::GeometryMismatch)?
-                .write_bytes(byte_offset, block_payload)?;
             self.modified_blocks.insert(start_block + index);
         }
         Ok(())
@@ -352,6 +351,44 @@ mod tests {
             fs::read(&files.base).expect("read shared base"),
             vec![0x31; 4096]
         );
+    }
+
+    #[test]
+    fn multi_block_write_is_recorded_as_one_recoverable_transaction() {
+        let files = Files::new();
+        {
+            let mut disk = CowDisk::open(
+                &files.base,
+                &files.overlay,
+                &files.journal,
+                512,
+                OverlayMode::Persistent,
+            )
+            .expect("open COW disk");
+            disk.write_blocks(2, &[0xA2; 1024])
+                .expect("write two blocks");
+        }
+
+        let journal = fs::read(&files.journal).expect("read transaction journal");
+        let scan = crate::transaction::scan_transactions(&journal).expect("scan journal");
+        assert_eq!(scan.committed.len(), 1);
+        assert_eq!(scan.committed[0].writes.len(), 1);
+        assert_eq!(scan.committed[0].writes[0].byte_offset, 1024);
+        assert_eq!(scan.committed[0].writes[0].payload, vec![0xA2; 1024]);
+
+        let recovered = CowDisk::open(
+            &files.base,
+            &files.overlay,
+            &files.journal,
+            512,
+            OverlayMode::Persistent,
+        )
+        .expect("recover COW disk");
+        let mut blocks = [0; 1024];
+        recovered
+            .read_blocks(BlockRange::new(2, 2), &mut blocks)
+            .expect("read recovered blocks");
+        assert_eq!(blocks, [0xA2; 1024]);
     }
 
     #[test]
