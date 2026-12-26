@@ -200,6 +200,10 @@ where
             0x03 => {
                 let response = login.handle_login_request(&pdu)?;
                 if login.is_full_feature() && target.is_none() {
+                    incoming_pdus.configure_write_limits(
+                        login.first_burst_length() as usize,
+                        login.max_burst_length() as usize,
+                    );
                     let initiator_name =
                         login.initiator_name().ok_or(IscsiTcpError::NotLoggedIn)?;
                     let factory = target_factory.take().ok_or(IscsiTcpError::NotLoggedIn)?;
@@ -228,7 +232,8 @@ where
                 if pdu.header()[1] & 0x20 != 0
                     && pdu.header()[1] & 0x40 == 0
                     && expected_length <= MAX_SCSI_TRANSFER_BYTES
-                    && immediate_length <= MAX_FIRST_BURST_LENGTH
+                    && immediate_length <= login.first_burst_length() as usize
+                    && (login.immediate_data_enabled() || immediate_length == 0)
                     && immediate_length < expected_length
                 {
                     data_out = incoming_pdus.receive_scsi_write_data(
@@ -247,7 +252,7 @@ where
                     &data_out,
                     &mut stat_sn,
                     next_cmd_sn,
-                    login.initiator_max_recv_data_segment_length() as usize,
+                    &login,
                 )?;
                 for response in responses {
                     stream.write_all(&response.encode()?)?;
@@ -290,6 +295,8 @@ struct IncomingPduBuffer {
     decoder: IscsiStreamDecoder,
     pending_pdus: VecDeque<IscsiPdu>,
     read_buffer: [u8; READ_BUFFER_BYTES],
+    first_burst_length: usize,
+    max_burst_length: usize,
 }
 
 impl IncomingPduBuffer {
@@ -298,7 +305,14 @@ impl IncomingPduBuffer {
             decoder: IscsiStreamDecoder::new(maximum_data_segment_length)?,
             pending_pdus: VecDeque::new(),
             read_buffer: [0_u8; READ_BUFFER_BYTES],
+            first_burst_length: MAX_FIRST_BURST_LENGTH,
+            max_burst_length: MAX_BURST_LENGTH,
         })
+    }
+
+    fn configure_write_limits(&mut self, first_burst_length: usize, max_burst_length: usize) {
+        self.first_burst_length = first_burst_length;
+        self.max_burst_length = max_burst_length;
     }
 
     fn read_next(&mut self, stream: &mut TcpStream) -> Result<Option<IscsiPdu>, IscsiTcpError> {
@@ -323,7 +337,7 @@ impl IncomingPduBuffer {
         next_transfer_tag: &mut u32,
     ) -> Result<Vec<u8>, IscsiTcpError> {
         if expected_length > MAX_SCSI_TRANSFER_BYTES
-            || command.data_segment().len() > MAX_FIRST_BURST_LENGTH
+            || command.data_segment().len() > self.first_burst_length
             || command.data_segment().len() > expected_length
         {
             return Err(IscsiTcpError::InvalidScsiCommand);
@@ -334,7 +348,7 @@ impl IncomingPduBuffer {
         let mut r2t_sn = 0_u32;
 
         while output.len() < expected_length {
-            let burst_length = (expected_length - output.len()).min(MAX_BURST_LENGTH);
+            let burst_length = (expected_length - output.len()).min(self.max_burst_length);
             let transfer_tag = *next_transfer_tag;
             *next_transfer_tag = next_transfer_tag.wrapping_add(1);
             if *next_transfer_tag == u32::MAX {
@@ -448,7 +462,7 @@ fn handle_scsi_command(
     data_out: &[u8],
     stat_sn: &mut u32,
     next_cmd_sn: u32,
-    max_data_segment_length: usize,
+    login: &LoginSession,
 ) -> Result<Vec<IscsiPdu>, IscsiTcpError> {
     let header = request.header();
     if header[0] & 0x40 != 0 || header[1] & 0x80 == 0 {
@@ -472,7 +486,8 @@ fn handle_scsi_command(
 
     let response = if write {
         if expected_length > MAX_SCSI_TRANSFER_BYTES
-            || request.data_segment().len() > MAX_FIRST_BURST_LENGTH
+            || request.data_segment().len() > login.first_burst_length() as usize
+            || (!login.immediate_data_enabled() && !request.data_segment().is_empty())
             || data_out.len() != expected_length
         {
             check_condition(0x05, 0x1A, 0x00)
@@ -544,7 +559,8 @@ fn handle_scsi_command(
     let mut offset = 0_usize;
     let mut data_sn = 0_u32;
     while offset < data.len() {
-        let end = (offset + max_data_segment_length).min(data.len());
+        let end = (offset + login.initiator_max_recv_data_segment_length() as usize)
+            .min(data.len());
         let final_segment = end == data.len();
         let mut pdu = IscsiPdu::new(0x25); // Data-In.
         pdu.header_mut()[1] = if final_segment {
