@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 
 use crate::iscsi::IscsiPdu;
 
+const TARGET_FIRST_BURST_LENGTH: u32 = 64 * 1024;
+const TARGET_MAX_BURST_LENGTH: u32 = 256 * 1024;
+const TARGET_MAX_OUTSTANDING_R2T: u32 = 1;
+
 /// iSCSI login negotiation stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginStage {
@@ -90,6 +94,10 @@ pub struct LoginSession {
     tsih: u16,
     next_cmd_sn: u32,
     initiator_max_recv_data_segment_length: u32,
+    first_burst_length: u32,
+    max_burst_length: u32,
+    max_outstanding_r2t: u32,
+    immediate_data: bool,
 }
 
 impl LoginSession {
@@ -102,9 +110,7 @@ impl LoginSession {
         if policy.target_name.is_empty() {
             return Err(LoginError::MissingKey("TargetName"));
         }
-        if policy.max_recv_data_segment_length == 0
-            || policy.max_recv_data_segment_length > 0x00FF_FFFF
-        {
+        if !(512..=0x00FF_FFFF).contains(&policy.max_recv_data_segment_length) {
             return Err(LoginError::InvalidParameter("MaxRecvDataSegmentLength"));
         }
         Ok(Self {
@@ -115,6 +121,10 @@ impl LoginSession {
             tsih: 0,
             next_cmd_sn: 0,
             initiator_max_recv_data_segment_length: 8192,
+            first_burst_length: TARGET_FIRST_BURST_LENGTH,
+            max_burst_length: TARGET_MAX_BURST_LENGTH,
+            max_outstanding_r2t: TARGET_MAX_OUTSTANDING_R2T,
+            immediate_data: true,
         })
     }
 
@@ -148,6 +158,30 @@ impl LoginSession {
         self.initiator_max_recv_data_segment_length
     }
 
+    /// Returns the negotiated FirstBurstLength.
+    #[must_use]
+    pub const fn first_burst_length(&self) -> u32 {
+        self.first_burst_length
+    }
+
+    /// Returns the negotiated MaxBurstLength.
+    #[must_use]
+    pub const fn max_burst_length(&self) -> u32 {
+        self.max_burst_length
+    }
+
+    /// Returns the negotiated MaxOutstandingR2T.
+    #[must_use]
+    pub const fn max_outstanding_r2t(&self) -> u32 {
+        self.max_outstanding_r2t
+    }
+
+    /// Returns whether immediate data was enabled by negotiation.
+    #[must_use]
+    pub const fn immediate_data_enabled(&self) -> bool {
+        self.immediate_data
+    }
+
     /// Processes one Login Request and returns a Login Response.
     pub fn handle_login_request(&mut self, request: &IscsiPdu) -> Result<IscsiPdu, LoginError> {
         if request.header()[0] & 0x3F != 0x03 {
@@ -179,16 +213,7 @@ impl LoginSession {
         let parameters = parse_text_segment(request.data_segment())?;
         let response_parameters = match self.stage {
             LoginStage::Security => self.negotiate_security(&parameters, request)?,
-            LoginStage::Operational => {
-                let response = self.negotiate_operational(&parameters)?;
-                self.initiator_max_recv_data_segment_length = parameters
-                    .get("MaxRecvDataSegmentLength")
-                    .map(|value| value.parse::<u32>())
-                    .transpose()
-                    .map_err(|_| LoginError::InvalidParameter("MaxRecvDataSegmentLength"))?
-                    .unwrap_or(8192);
-                response
-            }
+            LoginStage::Operational => self.negotiate_operational(&parameters)?,
             LoginStage::FullFeature => return Err(LoginError::UnexpectedStage),
         };
 
@@ -247,41 +272,75 @@ impl LoginSession {
     }
 
     fn negotiate_operational(
-        &self,
+        &mut self,
         parameters: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, String>, LoginError> {
         validate_none_digest(parameters, "HeaderDigest")?;
         validate_none_digest(parameters, "DataDigest")?;
         validate_numeric_parameter(parameters, "MaxConnections", 1)?;
         validate_numeric_parameter(parameters, "ErrorRecoveryLevel", 0)?;
-        validate_yes_parameter(parameters, "InitialR2T")?;
-        validate_yes_parameter(parameters, "ImmediateData")?;
 
-        let initiator_max_recv = parameters
-            .get("MaxRecvDataSegmentLength")
-            .map(|value| {
-                value
-                    .parse::<u32>()
-                    .map_err(|_| LoginError::InvalidParameter("MaxRecvDataSegmentLength"))
-            })
-            .transpose()?
-            .unwrap_or(8192);
-        if !(512..=0x00FF_FFFF).contains(&initiator_max_recv) {
-            return Err(LoginError::InvalidParameter("MaxRecvDataSegmentLength"));
-        }
+        // InitialR2T uses the Boolean OR rule. RustDisk requires it to be Yes,
+        // so an initiator's No offer still negotiates to Yes.
+        let _initiator_initial_r2t = boolean_parameter(parameters, "InitialR2T", false)?;
+        // ImmediateData uses the Boolean AND rule; RustDisk supports Yes.
+        let immediate_data = boolean_parameter(parameters, "ImmediateData", true)?;
+
+        let initiator_max_recv =
+            numeric_parameter(parameters, "MaxRecvDataSegmentLength", 8192, 512, 0x00FF_FFFF)?;
+        let first_burst_length = numeric_parameter(
+            parameters,
+            "FirstBurstLength",
+            TARGET_FIRST_BURST_LENGTH,
+            512,
+            0x00FF_FFFF,
+        )?
+        .min(TARGET_FIRST_BURST_LENGTH);
+        let max_burst_length = numeric_parameter(
+            parameters,
+            "MaxBurstLength",
+            TARGET_MAX_BURST_LENGTH,
+            512,
+            0x00FF_FFFF,
+        )?
+        .min(TARGET_MAX_BURST_LENGTH);
+        let max_outstanding_r2t = numeric_parameter(
+            parameters,
+            "MaxOutstandingR2T",
+            TARGET_MAX_OUTSTANDING_R2T,
+            1,
+            u16::MAX as u32,
+        )?
+        .min(TARGET_MAX_OUTSTANDING_R2T);
+
+        self.initiator_max_recv_data_segment_length = initiator_max_recv;
+        self.first_burst_length = first_burst_length;
+        self.max_burst_length = max_burst_length;
+        self.max_outstanding_r2t = max_outstanding_r2t;
+        self.immediate_data = immediate_data;
+
         let mut response = BTreeMap::new();
         response.insert("HeaderDigest".to_owned(), "None".to_owned());
         response.insert("DataDigest".to_owned(), "None".to_owned());
         response.insert("MaxConnections".to_owned(), "1".to_owned());
         response.insert("InitialR2T".to_owned(), "Yes".to_owned());
-        response.insert("ImmediateData".to_owned(), "Yes".to_owned());
+        response.insert(
+            "ImmediateData".to_owned(),
+            if immediate_data { "Yes" } else { "No" }.to_owned(),
+        );
         response.insert(
             "MaxRecvDataSegmentLength".to_owned(),
             self.policy.max_recv_data_segment_length.to_string(),
         );
-        response.insert("FirstBurstLength".to_owned(), "65536".to_owned());
-        response.insert("MaxBurstLength".to_owned(), "262144".to_owned());
-        response.insert("MaxOutstandingR2T".to_owned(), "1".to_owned());
+        response.insert(
+            "FirstBurstLength".to_owned(),
+            first_burst_length.to_string(),
+        );
+        response.insert("MaxBurstLength".to_owned(), max_burst_length.to_string());
+        response.insert(
+            "MaxOutstandingR2T".to_owned(),
+            max_outstanding_r2t.to_string(),
+        );
         response.insert("ErrorRecoveryLevel".to_owned(), "0".to_owned());
         Ok(response)
     }
@@ -315,17 +374,36 @@ fn validate_none_digest(
     Ok(())
 }
 
-fn validate_yes_parameter(
+fn boolean_parameter(
     parameters: &BTreeMap<String, String>,
     key: &'static str,
-) -> Result<(), LoginError> {
-    if parameters
+    default: bool,
+) -> Result<bool, LoginError> {
+    match parameters.get(key).map(String::as_str) {
+        Some(value) if value.eq_ignore_ascii_case("Yes") => Ok(true),
+        Some(value) if value.eq_ignore_ascii_case("No") => Ok(false),
+        Some(_) => Err(LoginError::InvalidParameter(key)),
+        None => Ok(default),
+    }
+}
+
+fn numeric_parameter(
+    parameters: &BTreeMap<String, String>,
+    key: &'static str,
+    default: u32,
+    minimum: u32,
+    maximum: u32,
+) -> Result<u32, LoginError> {
+    let value = parameters
         .get(key)
-        .is_some_and(|value| !value.eq_ignore_ascii_case("Yes"))
-    {
+        .map(|value| value.parse::<u32>())
+        .transpose()
+        .map_err(|_| LoginError::InvalidParameter(key))?
+        .unwrap_or(default);
+    if !(minimum..=maximum).contains(&value) {
         return Err(LoginError::InvalidParameter(key));
     }
-    Ok(())
+    Ok(value)
 }
 
 fn validate_numeric_parameter(
@@ -462,12 +540,16 @@ mod tests {
             u16::from_be_bytes([response.header()[14], response.header()[15]]),
             1
         );
+        let parameters = response_parameters(&response);
         assert_eq!(
-            response_parameters(&response)
-                .get("MaxRecvDataSegmentLength")
-                .unwrap(),
+            parameters.get("MaxRecvDataSegmentLength").unwrap(),
             "262144"
         );
+        assert_eq!(parameters.get("InitialR2T").unwrap(), "Yes");
+        assert_eq!(parameters.get("ImmediateData").unwrap(), "Yes");
+        assert_eq!(parameters.get("FirstBurstLength").unwrap(), "65536");
+        assert_eq!(parameters.get("MaxBurstLength").unwrap(), "262144");
+        assert_eq!(parameters.get("MaxOutstandingR2T").unwrap(), "1");
     }
 
     #[test]
@@ -491,10 +573,51 @@ mod tests {
         session
             .handle_login_request(&request(0, 1, true, &security))
             .expect("security stage");
-        let operational = "HeaderDigest=None\0DataDigest=None\0InitialR2T=No\0ImmediateData=Yes\0";
+        let operational = "HeaderDigest=None\0DataDigest=None\0InitialR2T=Maybe\0ImmediateData=Yes\0";
         assert_eq!(
             session.handle_login_request(&request(1, 3, true, operational)),
             Err(LoginError::InvalidParameter("InitialR2T"))
+        );
+        assert_eq!(session.stage(), LoginStage::Operational);
+    }
+
+    #[test]
+    fn operational_stage_uses_minimum_burst_limits_and_can_disable_immediate_data() {
+        let mut session = session();
+        let security = security_text("iqn.2026-01.local.rustdisk:target0", "None");
+        session
+            .handle_login_request(&request(0, 1, true, &security))
+            .expect("security stage");
+
+        let operational = "HeaderDigest=None\0DataDigest=None\0InitialR2T=No\0ImmediateData=No\0FirstBurstLength=8192\0MaxBurstLength=65536\0MaxOutstandingR2T=4\0";
+        let response = session
+            .handle_login_request(&request(1, 3, true, operational))
+            .expect("operational stage");
+        let parameters = response_parameters(&response);
+
+        assert_eq!(parameters.get("InitialR2T").unwrap(), "Yes");
+        assert_eq!(parameters.get("ImmediateData").unwrap(), "No");
+        assert_eq!(parameters.get("FirstBurstLength").unwrap(), "8192");
+        assert_eq!(parameters.get("MaxBurstLength").unwrap(), "65536");
+        assert_eq!(parameters.get("MaxOutstandingR2T").unwrap(), "1");
+        assert_eq!(session.first_burst_length(), 8192);
+        assert_eq!(session.max_burst_length(), 65536);
+        assert_eq!(session.max_outstanding_r2t(), 1);
+        assert!(!session.immediate_data_enabled());
+    }
+
+    #[test]
+    fn operational_stage_rejects_invalid_burst_limits() {
+        let mut session = session();
+        let security = security_text("iqn.2026-01.local.rustdisk:target0", "None");
+        session
+            .handle_login_request(&request(0, 1, true, &security))
+            .expect("security stage");
+
+        let operational = "HeaderDigest=None\0DataDigest=None\0FirstBurstLength=128\0";
+        assert_eq!(
+            session.handle_login_request(&request(1, 3, true, operational)),
+            Err(LoginError::InvalidParameter("FirstBurstLength"))
         );
         assert_eq!(session.stage(), LoginStage::Operational);
     }
