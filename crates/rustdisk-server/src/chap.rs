@@ -182,7 +182,7 @@ impl ChapAuthConfig {
         require_mutual_authentication: bool,
     ) -> Result<Self, ChapError> {
         let target_name = target_name.into();
-        if target_name.trim().is_empty() || target_name.contains('\\0') {
+        if target_name.trim().is_empty() || target_name.contains('\0') {
             return Err(ChapError::InvalidTargetName);
         }
         if require_mutual_authentication && target_secret.is_none() {
