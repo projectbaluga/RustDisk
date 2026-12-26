@@ -483,7 +483,11 @@ mod tests {
     #[test]
     fn parses_validate_config_command() {
         assert_eq!(
-            parse_args(args(&["rustdisk-server", "validate-config", "rustdisk-server.conf"])),
+            parse_args(args(&[
+                "rustdisk-server",
+                "validate-config",
+                "rustdisk-server.conf"
+            ])),
             Ok(Command::ValidateConfig {
                 path: PathBuf::from("rustdisk-server.conf"),
             })
