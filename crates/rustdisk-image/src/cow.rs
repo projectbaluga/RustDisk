@@ -47,6 +47,9 @@ pub enum CowDiskError {
     InvalidBlockSize,
     /// Base, overlay, and journal paths must identify separate files.
     AliasedPaths,
+    /// A prior write or recovery error left the live overlay state uncertain.
+    /// The disk must be reopened before it can be accessed again.
+    Poisoned,
 }
 
 impl fmt::Display for CowDiskError {
@@ -85,6 +88,7 @@ pub struct CowDisk {
     logical_block_size_bytes: u32,
     capacity_blocks: u64,
     modified_blocks: HashSet<u64>,
+    poisoned: bool,
     mode: OverlayMode,
 }
 
@@ -216,6 +220,7 @@ impl CowDisk {
             logical_block_size_bytes,
             capacity_blocks,
             modified_blocks,
+            poisoned: false,
             mode,
         })
     }
@@ -238,6 +243,10 @@ impl CowDisk {
         range: BlockRange,
         destination: &mut [u8],
     ) -> Result<(), CowDiskError> {
+        if self.poisoned {
+            return Err(CowDiskError::Poisoned);
+        }
+
         let end = range
             .start_lba()
             .checked_add(range.block_count())
@@ -277,6 +286,9 @@ impl CowDisk {
 
     /// Writes one or more complete logical blocks to this client's overlay.
     pub fn write_blocks(&mut self, start_block: u64, payload: &[u8]) -> Result<(), CowDiskError> {
+        if self.poisoned {
+            return Err(CowDiskError::Poisoned);
+        }
         if payload.is_empty() || payload.len() % self.block_size != 0 {
             return Err(CowDiskError::UnalignedWrite);
         }
@@ -295,10 +307,18 @@ impl CowDisk {
 
         // Commit the complete SCSI/COW write as one journal transaction. This
         // prevents a failed multi-block command from exposing only a prefix.
-        self.overlay
+        let write_result = self
+            .overlay
             .as_ref()
             .ok_or(CowDiskError::GeometryMismatch)?
-            .write_bytes(byte_offset, payload)?;
+            .write_bytes(byte_offset, payload);
+        if let Err(error) = write_result {
+            // The journal commit may be durable even when applying it to the
+            // overlay fails. Do not let this live object fall back to stale
+            // base-image data; close it and reopen so recovery can decide.
+            self.poisoned = true;
+            return Err(error.into());
+        }
 
         for index in 0..count {
             self.modified_blocks.insert(start_block + index);
@@ -438,6 +458,55 @@ mod tests {
             .read_blocks(BlockRange::new(2, 2), &mut blocks)
             .expect("read recovered blocks");
         assert_eq!(blocks, [0xA2; 1024]);
+    }
+
+    #[test]
+    fn write_failure_poisons_the_live_disk_until_recovery_on_reopen() {
+        let files = Files::new();
+        let backup = files.overlay.with_extension("overlay-backup");
+        let mut disk = CowDisk::open(
+            &files.base,
+            &files.overlay,
+            &files.journal,
+            512,
+            OverlayMode::Persistent,
+        )
+        .expect("open COW disk");
+
+        // Force the journal commit to succeed but the subsequent overlay
+        // replay to fail because the backing path is temporarily unavailable.
+        fs::rename(&files.overlay, &backup).expect("hide overlay image");
+        assert!(matches!(
+            disk.write_blocks(1, &[0xE7; 512]),
+            Err(super::CowDiskError::Journal(_))
+        ));
+
+        let mut block = [0; 512];
+        assert!(matches!(
+            disk.read_blocks(BlockRange::new(1, 1), &mut block),
+            Err(super::CowDiskError::Poisoned)
+        ));
+        assert!(matches!(
+            disk.write_blocks(2, &[0xA8; 512]),
+            Err(super::CowDiskError::Poisoned)
+        ));
+
+        drop(disk);
+        fs::rename(&backup, &files.overlay).expect("restore overlay image");
+
+        let recovered = CowDisk::open(
+            &files.base,
+            &files.overlay,
+            &files.journal,
+            512,
+            OverlayMode::Persistent,
+        )
+        .expect("reopen and recover COW disk");
+        let mut recovered_block = [0; 512];
+        recovered
+            .read_blocks(BlockRange::new(1, 1), &mut recovered_block)
+            .expect("read recovered overlay block");
+        assert_eq!(recovered_block, [0xE7; 512]);
     }
 
     #[test]
