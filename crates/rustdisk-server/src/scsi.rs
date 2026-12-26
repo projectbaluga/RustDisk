@@ -386,6 +386,64 @@ mod tests {
         );
     }
 
+    fn cdb16(opcode: u8, lba: u64, blocks: u32) -> [u8; 16] {
+        let mut cdb = [0_u8; 16];
+        cdb[0] = opcode;
+        cdb[2..10].copy_from_slice(&lba.to_be_bytes());
+        cdb[10..14].copy_from_slice(&blocks.to_be_bytes());
+        cdb
+    }
+
+    #[test]
+    fn read_capacity_16_reports_last_lba_and_block_size() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let mut cdb = [0_u8; 16];
+        cdb[0] = 0x9E;
+        cdb[1] = 0x10;
+        cdb[10..14].copy_from_slice(&32_u32.to_be_bytes());
+        let response = target.execute(&cdb, &[]);
+        assert_eq!(response.status, ScsiStatus::Good);
+        assert_eq!(
+            u64::from_be_bytes(response.data[0..8].try_into().unwrap()),
+            7
+        );
+        assert_eq!(
+            u32::from_be_bytes(response.data[8..12].try_into().unwrap()),
+            512
+        );
+    }
+
+    #[test]
+    fn write_16_then_read_16_uses_the_client_overlay() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let write = cdb16(0x8A, 4, 1);
+        assert_eq!(
+            target.execute(&write, &vec![0xBC; 512]).status,
+            ScsiStatus::Good
+        );
+
+        let read = cdb16(0x88, 4, 1);
+        let response = target.execute(&read, &[]);
+        assert_eq!(response.status, ScsiStatus::Good);
+        assert_eq!(response.data, vec![0xBC; 512]);
+    }
+
+    #[test]
+    fn request_sense_returns_the_previous_check_condition() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let failed = target.execute(&cdb10(0x28, 8, 1), &[]);
+        assert_eq!(failed.status, ScsiStatus::CheckCondition);
+
+        let request_sense = [0x03, 0, 0, 0, 18, 0];
+        let response = target.execute(&request_sense, &[]);
+        assert_eq!(response.status, ScsiStatus::Good);
+        assert_eq!(response.data[2], 0x05);
+        assert_eq!(response.data[12], 0x21);
+    }
+
     #[test]
     fn write_then_read_uses_the_client_overlay() {
         let files = DiskFiles::new();
