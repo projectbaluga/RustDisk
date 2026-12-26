@@ -375,7 +375,9 @@ fn run(command: Command) -> Result<(), String> {
             if chap_authentication.is_some() {
                 println!("Protected CHAP credentials: available for all configured clients");
             }
-            println!("Configuration, base images, protected credentials, and existing overlay sizes are valid.");
+            println!(
+                "Configuration, base images, protected credentials, and existing overlay sizes are valid."
+            );
             println!("Journal replay and overlay recovery are checked when each client connects.");
             println!("The service remains loopback-only.");
             Ok(())
