@@ -66,6 +66,17 @@ impl JournaledRawImage {
         self.capacity_bytes
     }
 
+    /// Reads an exact byte range from the writable image.
+    pub fn read_bytes(&self, byte_offset: u64, destination: &mut [u8]) -> Result<(), TransactionError> {
+        let byte_length = u64::try_from(destination.len()).map_err(|_| TransactionError::LengthOverflow)?;
+        let end = byte_offset.checked_add(byte_length).ok_or(TransactionError::LengthOverflow)?;
+        if end > self.capacity_bytes {
+            return Err(TransactionError::ImageRangeOutOfBounds { byte_offset, byte_length, capacity_bytes: self.capacity_bytes });
+        }
+        let file = std::fs::File::open(&self.image_path).map_err(image_io_error)?;
+        crate::read_exact_at(&file, destination, byte_offset).map_err(image_io_error)
+    }
+
     /// Commits and applies one absolute byte-range replacement.
     ///
     /// The complete range is checked before the journal is modified. A success
