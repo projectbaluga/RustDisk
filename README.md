@@ -2,11 +2,11 @@
 
 **Next-generation diskless infrastructure, engineered in Rust.**
 
-RustDisk is an independent project to build a reliable, high-performance diskless computing platform for labs, gaming centers, schools, and managed PC environments.
+RustDisk is an independent project to build a reliable, high-performance diskless computing platform for gaming centers, schools, laboratories, and managed PC environments.
 
 The ambition is not to reproduce CCBoot screen-for-screen. The goal is to build a better platform through measurable improvements in storage correctness, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Planning and proof-of-concept stage.** RustDisk is not production-ready. No Windows diskless boot, iSCSI target, virtual disk, or copy-on-write capability should be considered implemented until code and repeatable tests demonstrate it.
+> **Project status: Planning baseline and minimal Rust scaffold.** RustDisk is not production-ready. Windows diskless boot, an iSCSI target, virtual block storage, copy-on-write overlays, and write-back recovery have not yet been implemented or proven.
 
 ## Product goals
 
@@ -14,23 +14,23 @@ The ambition is not to reproduce CCBoot screen-for-screen. The goal is to build 
 - Keep shared base images protected from normal client writes.
 - Give each client an isolated writable layer with explicit persistence/reset policy.
 - Recover safely from service, host, network, and power failures.
-- Make performance measurable with reproducible benchmarks.
+- Measure performance with reproducible benchmarks.
 - Operate locally without requiring a cloud account or internet connection.
-- Provide a clear management API, diagnostics, and administration experience.
+- Provide a management API, diagnostics, and administration experience.
 - Support ordinary Windows desktop hosts as a first-class deployment goal, subject to compatibility testing.
 
 ## Target platforms
 
 | Role | Initial target | Notes |
 |---|---|---|
-| RustDisk server host | Windows 11 Pro x64 | Primary development and validation target; host-specific behavior must be tested. |
-| Additional server hosts | Windows Server 2022/2025 | Optional compatibility target, not a requirement. |
-| Legacy server host | Windows 10 Pro x64 | Compatibility target only; account for Microsoft's end-of-support and ESU lifecycle. |
-| Diskless client | Windows 11 x64 | Primary client target; actual boot-chain and NIC compatibility are critical proof-of-concept gates. |
-| Legacy diskless client | Windows 10 x64 | Secondary compatibility target. |
-| Future server host | Linux x86_64 | Long-term option; not part of the first MVP. |
+| RustDisk server host | Windows 11 Pro x64 | Primary development and validation target |
+| Optional server hosts | Windows Server 2022/2025 | Additional target, not a requirement |
+| Legacy server host | Windows 10 Pro x64 | Compatibility evaluation only; account for OS lifecycle/ESU |
+| Diskless client | Windows 11 x64 | Primary target; full boot chain must be physically proven |
+| Legacy diskless client | Windows 10 x64 | Secondary compatibility target |
+| Future server host | Linux x86_64 | Long-term direction, outside MVP |
 
-The server OS is not the same thing as the client OS. “Server” describes RustDisk's role. RustDisk must not require Windows Server merely because it provides network services.
+“Server” describes the computer's role. It does not inherently require Windows Server edition.
 
 ## First engineering milestone
 
@@ -38,62 +38,92 @@ Prove the complete boot path on physical hardware:
 
 1. A client obtains the intended PXE/iPXE configuration.
 2. The boot environment discovers and logs in to a RustDisk iSCSI target.
-3. The boot firmware/loader hands off the required iSCSI boot information correctly.
-4. Windows Setup/boot components and the selected NIC driver can continue the boot from the remote disk.
-5. The client can read and write a test disk without corrupting the backing image.
+3. The firmware/bootloader hands off the required SAN/iBFT information.
+4. Windows boot components and the selected NIC driver continue booting from the remote disk.
+5. The client reads and writes a test disk without corrupting the backing image.
 
-A successful iPXE SAN login alone is **not** proof that Windows can complete an iSCSI boot. This must be demonstrated on the target hardware and Windows build.
+An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. This is the first major go/no-go gate.
 
-## Architecture principles
-
-1. **Correctness before speed.** Data integrity and durability take priority over benchmark numbers.
-2. **Immutable shared base.** Normal clients never write to a shared base image.
-3. **Per-client isolation.** Client write layers must be independent.
-4. **Explicit durability.** Flush, ordering, acknowledgement, and recovery semantics must be documented and tested.
-5. **No hidden dependencies.** The critical data path must not depend on SMB sharing or a Windows Server-only role.
-6. **Management is off the data path.** Dashboard/database operations must not block storage I/O.
-7. **Fail safely.** Ambiguous state, failed recovery, or exhausted write-back storage must not silently corrupt images.
-8. **Evidence-led performance.** Compare against CCBoot using identical hardware, images, client workloads, and network conditions.
-9. **Small, reviewable changes.** Use tests, benchmarks, and Architecture Decision Records (ADRs).
-
-## Repository map
-
-- `ROADMAP.md` — phased product and engineering roadmap.
-- `docs/PRD.md` — product requirements and MVP scope.
-- `docs/SRS.md` — testable software requirements.
-- `docs/ARCHITECTURE.md` — proposed high-level system architecture.
-- `docs/COMPETITIVE-ANALYSIS.md` — CCBoot capability inventory and differentiation plan.
-- `docs/STORAGE-DESIGN.md` — virtual disk, copy-on-write, journaling, and recovery design.
-- `docs/NETWORK-BOOT-DESIGN.md` — DHCP/PXE/iPXE/TFTP/iSCSI boot investigation.
-- `docs/SECURITY.md` — threat model and security baseline.
-- `docs/adr/` — decisions that materially affect the architecture.
-- `CONTRIBUTING.md` — contribution and engineering workflow.
-
-## Development status
+## Current implementation status
 
 | Capability | Status |
 |---|---|
-| Product vision and initial roadmap | Documented |
-| Requirements and architecture baseline | Initial draft |
-| Rust workspace and application code | Not started |
+| Product and engineering roadmap | Documented |
+| PRD, SRS and architecture baseline | Documented |
+| iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
+| Dependency/license audit and compatibility matrix | Drafted |
+| Minimal Rust workspace | Created |
 | PXE/DHCP/TFTP services | Not implemented |
 | iSCSI target | Not implemented |
 | Virtual block storage | Not implemented |
 | Copy-on-write/write-back | Not implemented |
 | Windows diskless boot | Not proven |
 | Dashboard/API | Not implemented |
-| Performance and recovery benchmarks | Not established |
+| Production security and performance validation | Not started |
 
-## Documentation and references
+The current binary is only a scaffold. It explicitly reports that no network or storage services are enabled.
 
-- CCBoot documentation index: <https://www.ccboot.com/wikis.htm>
-- iPXE SAN boot documentation: <https://ipxe.org/sanboot>
-- iSCSI protocol specification, RFC 7143: <https://www.rfc-editor.org/rfc/rfc7143>
-- Rust: <https://www.rust-lang.org/>
-- Tokio: <https://tokio.rs/>
+## Documentation
 
-CCBoot is a competitive reference, not a source of proprietary code or undocumented formats. RustDisk will use documented behavior, open standards, and independently designed implementations. Any third-party software or boot component must receive a license and notice review before distribution.
+- [Master roadmap](ROADMAP.md)
+- [Phase 0 readiness and open decisions](docs/PHASE-0-READINESS.md)
+- [Product requirements (PRD)](docs/PRD.md)
+- [Software requirements (SRS)](docs/SRS.md)
+- [High-level architecture](docs/ARCHITECTURE.md)
+- [CCBoot competitive analysis](docs/COMPETITIVE-ANALYSIS.md)
+- [iSCSI/SCSI implementation specification](docs/ISCSI-SCSI-SPEC.md)
+- [Storage and COW design](docs/STORAGE-DESIGN.md)
+- [Windows host I/O design](docs/WINDOWS-HOST-IO.md)
+- [Network boot design](docs/NETWORK-BOOT-DESIGN.md)
+- [Physical Windows boot PoC plan](docs/BOOT-POC-PLAN.md)
+- [Dependency and license audit](docs/DEPENDENCY-LICENSE-AUDIT.md)
+- [Compatibility matrix](docs/COMPATIBILITY-MATRIX.md)
+- [Security baseline](docs/SECURITY.md)
+- [Test strategy](docs/TEST-STRATEGY.md)
+- [Architecture Decision Records](docs/adr/)
+
+## Minimal workspace
+
+The repository currently contains two dependency-free crates:
+
+- rustdisk-core — shared product constants and the future domain boundary.
+- rustdisk-server — a placeholder executable; no services are started.
+
+Build and test with a stable Rust toolchain:
+
+    cargo build --workspace --locked
+    cargo test --workspace --all-targets --locked
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+
+Run the scaffold:
+
+    cargo run -p rustdisk-server
+
+The GitHub Actions workflow checks Linux and Windows. A green scaffold build does not validate PXE, iSCSI, Windows boot, or storage durability.
+
+## Architecture principles
+
+1. Correctness before speed.
+2. Immutable base images for normal client sessions.
+3. Independent per-client overlays.
+4. Explicit durability and recovery semantics.
+5. Management stays off the storage hot path.
+6. Open standards and independently designed implementation.
+7. Evidence-led performance claims.
+8. Small, reviewable changes with tests and ADRs.
+
+## References
+
+- CCBoot documentation: https://www.ccboot.com/wikis.htm
+- iPXE SAN boot: https://ipxe.org/cmd/sanboot
+- iPXE licensing: https://www.ipxe.org/licensing
+- iSCSI protocol, RFC 7143: https://www.rfc-editor.org/rfc/rfc7143
+- Microsoft iSCSI boot component testing: https://learn.microsoft.com/en-us/windows-hardware/test/hlk/testref/iscsi-boot-component-testing-prerequisites
+- Microsoft Windows file buffering: https://learn.microsoft.com/en-us/windows/win32/fileio/file-buffering
+
+CCBoot is a competitive reference, not a source of proprietary code or undocumented formats. Third-party software and boot artifacts require a license review before distribution.
 
 ## License
 
-No project license has been selected yet. Until a license is approved and added, all rights are reserved by default. Do not assume that the public repository grants permission to reuse, redistribute, or commercially exploit RustDisk code.
+No project license has been selected. Until a license is approved and added, all rights are reserved by default. A public repository does not itself grant permission to reuse, redistribute, or commercially exploit RustDisk code.

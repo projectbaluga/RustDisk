@@ -1,0 +1,137 @@
+# RustDisk iSCSI and SCSI Implementation Specification
+
+Version 0.1-draft | Prototype specification; real initiator traces may change command coverage.
+
+## 1. Scope and role
+
+RustDisk is the iSCSI target. The physical client or boot environment is the iSCSI initiator. The initial target exposes a direct-access block LUN backed by a RustDisk virtual block device.
+
+A successful single READ/WRITE demo is not proof of general-purpose iSCSI compliance. The target must correctly implement its negotiated profile, command sequencing, task/status/sense behavior, and flush semantics for every supported initiator.
+
+Normative protocol reference: https://www.rfc-editor.org/rfc/rfc7143
+
+## 2. Initial prototype profile
+
+Keep the first vertical slice intentionally narrow:
+- One target portal per test interface.
+- One normal session per initiator and one TCP connection per session initially.
+- One direct-access LUN (LUN 0) per target.
+- ErrorRecoveryLevel 0 initially; reconnect/re-login is a new session unless recovery is explicitly implemented.
+- No Multiple Connections per Session in the first prototype.
+- No multipath or failover claim in the first prototype.
+- Digest options are negotiated and only options actually advertised are implemented.
+- Bound connections, sessions, command queue depth, PDU size, and transfer size.
+- CHAP and initiator ACL are required before exposing targets on a shared/untrusted LAN. An isolated lab profile may start with strict interface/IP allow-listing.
+
+This is a development constraint, not a claim that these are the only features Windows requires. Log and test every negotiated option.
+
+## 3. iSCSI protocol requirements
+
+### Transport and PDU framing
+- TCP stream framing must handle fragmented and coalesced reads; one TCP read is not one PDU.
+- Validate Basic Header Segment, AHS length, data segment length, padding, and negotiated maximums before allocation.
+- Support HeaderDigest and DataDigest only when negotiated; CRC32C requires test vectors.
+- Reject malformed, truncated, oversized, or invalid-sequence PDUs with correct protocol behavior and bounded resource use.
+- Never trust initiator-advertised transfer sizes without server-side limits.
+
+### Login and negotiation
+- Implement SecurityNegotiation and OperationalNegotiation state transitions.
+- Support selected authentication policy, including CHAP before shared-LAN deployment.
+- Explicitly handle InitiatorName, TargetName, SessionType, AuthMethod, HeaderDigest, DataDigest, MaxConnections, InitialR2T, ImmediateData, MaxRecvDataSegmentLength, FirstBurstLength, MaxBurstLength, MaxOutstandingR2T, and ErrorRecoveryLevel where applicable.
+- Reject unsupported mandatory or unsafe parameter combinations rather than silently mis-negotiating.
+- Separate discovery sessions from normal sessions if SendTargets discovery is implemented.
+- Never place CHAP credentials in logs or boot scripts.
+
+### Sequence and task state
+Maintain and validate:
+- Initiator Task Tag (ITT)
+- Target Transfer Tag (TTT), where applicable
+- CmdSN, ExpCmdSN, MaxCmdSN
+- StatSN and ExpStatSN
+- DataSN and expected data sequence
+- R2T ordering and offsets
+- Per-session negotiated parameters
+- Per-connection state and close/failure state
+
+Match commands and responses by task tags. Invalid sequence numbers or out-of-window commands must not be treated as normal I/O. Follow RFC 7143 ordering and data sequencing.
+
+### Data transfer
+- Support Data-In for reads.
+- Support Data-Out and/or R2T-driven writes according to negotiated parameters.
+- Validate transfer lengths, offsets, sequence numbers, and burst/segment limits.
+- Handle short, oversized, duplicated, and out-of-order data safely.
+- Do not report a SCSI write successful before backing storage meets the defined durability contract.
+
+## 4. Initial SCSI command coverage
+
+This is a candidate baseline for a direct-access block LUN, not an assertion that every Windows build sends only these commands. Capture actual commands during initiator and boot experiments, then update this matrix.
+
+| Command | Initial treatment | Notes |
+|---|---|---|
+| TEST UNIT READY | Implement | Correct ready/not-ready state and sense |
+| INQUIRY | Implement | Standard response and only truthful VPD pages |
+| REQUEST SENSE | Implement | Relevant current sense state |
+| READ CAPACITY (10) | Implement | Correct last LBA and logical block length |
+| READ CAPACITY (16) | Implement | Large capacity and requested features |
+| READ (10)/(16) | Implement | Bounds, length, and ordering |
+| WRITE (10)/(16) | Implement | Overlay routing and durability |
+| SYNCHRONIZE CACHE (10)/(16) | Implement | Maps to storage flush semantics |
+| MODE SENSE (6)/(10) | Conservative | Report only supported pages |
+| REPORT LUNS | Implement | Only exposed LUNs |
+| START STOP UNIT | Safe behavior | Must not power down shared server media |
+| PREVENT/ALLOW MEDIUM REMOVAL | Implement or defined unsupported | Never pretend removable-media semantics |
+| UNMAP | Defer unless required | Must map to safe deallocation/zero behavior |
+| WRITE SAME | Defer unless required | Must not affect adjacent blocks |
+| Persistent Reservation IN/OUT | Defer for single-server MVP unless required | Required before PR-based clustered ownership claims |
+| COMPARE AND WRITE | Defer unless required | Requires atomic block semantics |
+
+For unsupported commands, return a standards-consistent CHECK CONDITION/sense response. Never return GOOD while silently ignoring an operation that changes data or device state.
+
+## 5. Status, sense, and unit attention
+
+- Support GOOD and relevant CHECK CONDITION responses.
+- Return appropriate sense key/ASC/ASCQ for not-ready, invalid command/field, out-of-range LBA, write-protected LUN, data integrity error, and internal target failure.
+- Maintain Unit Attention state where required after reset, media/image change, or capacity change.
+- Do not expose internal paths, credentials, or host details in sense data.
+- Test fixed and/or descriptor sense formats according to initiator expectations.
+
+## 6. LUN and block-device contract
+
+The block interface defines capacity in logical blocks, logical block size, supported transfers/alignment, read-only state, per-initiator authorization, flush semantics, optional discard behavior, and mapping of host/overlay errors to SCSI sense data.
+
+Select logical sector-size support only after Windows initiator tests. Do not assume 512-byte or 4 KiB logical sectors are universally required or safe.
+
+## 7. Task management and concurrency
+
+- Implement task-management behavior required by the selected profile, including abort/reset behavior established by conformance testing.
+- Abort/reset must not free buffers still used by in-flight async writes.
+- One LUN may receive concurrent reads and writes; the storage layer must define ordering and conflict semantics.
+- Start with a conservative per-LUN scheduling model. Raise queue depth only after ordering and flush tests pass.
+- Enforce one authoritative writer per client overlay. Different clients may concurrently read an immutable base.
+
+## 8. Security profile
+
+Bind only to configured interfaces. Apply initiator ACLs and target/LUN authorization. Use CHAP where deployed on shared LAN; protect secrets at rest. Segment storage from management where practical. CHAP is authentication, not confidentiality. Apply per-session memory, transfer, queue, and connection limits.
+
+## 9. Protocol test plan
+
+- Golden PDU encode/decode and CRC32C test vectors.
+- Fragmented/coalesced TCP stream tests.
+- Login negotiation tests for accepted/rejected values.
+- CmdSN/StatSN/ITT sequencing tests.
+- R2T/Data-Out and Data-In tests.
+- READ/WRITE 10/16 boundaries and overflow tests.
+- Sense and Unit Attention tests.
+- Flush/FUA behavior tests.
+- Session loss, reconnect, logout, abort, and reset tests.
+- Malformed packet fuzzing and resource exhaustion tests.
+- Interoperability with a userspace initiator and selected physical boot initiator.
+- Capture Windows/firmware command traces and reconcile against this matrix.
+
+## 10. Candidate implementation
+
+Potential implementations are listed in DEPENDENCY-LICENSE-AUDIT.md. None is approved for production yet. The chosen implementation must pass this profile, Windows-host build, license, security, and performance reviews.
+
+## 11. Open decisions
+
+Exact Windows 11 command set; digest defaults; discovery/SendTargets; CHAP credential storage; sector size; queue depth and ordering; task-management coverage; persistent reservation requirements; reuse versus independent implementation.
