@@ -349,8 +349,8 @@ mod platform {
     use zeroize::Zeroize;
 
     use super::{
-        ChapSecret, ChapVaultError, CredentialIdentity, CredentialRole, credential_entry_name,
-        encode_record, parse_record,
+        ChapSecret, ChapVaultError, CredentialIdentity, credential_entry_name, encode_record,
+        parse_record,
     };
 
     static CREDENTIAL_MANAGER_LOCK: Mutex<()> = Mutex::new(());
