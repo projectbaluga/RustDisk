@@ -1035,7 +1035,13 @@ mod tests {
             allow_unauthenticated_loopback: true,
         };
 
-        let server = thread::spawn(move || listener.serve_next(target, policy));
+        let server = thread::spawn(move || {
+            let result = listener.serve_next(target, policy);
+            if let Err(error) = &result {
+                eprintln!("R2T integration server error: {error:?}");
+            }
+            result
+        });
         let mut client = TcpStream::connect(address).expect("connect to loopback target");
         client
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
