@@ -648,6 +648,79 @@ mod tests {
     }
 
     #[test]
+    fn target_factory_receives_initiator_identity_after_login() {
+        use std::sync::{Arc, Mutex};
+
+        let files = Files::new();
+        let listener = LoopbackIscsiListener::bind(0).expect("bind loopback listener");
+        let address = listener.local_addr().expect("listener address");
+        let target = files.target();
+        let observed = Arc::new(Mutex::new(None));
+        let observed_by_server = Arc::clone(&observed);
+        let policy = LoginPolicy {
+            target_name: "iqn.2026-01.local.rustdisk:target0".to_owned(),
+            max_recv_data_segment_length: 256 * 1024,
+            allow_unauthenticated_loopback: true,
+        };
+
+        let server = thread::spawn(move || {
+            listener.serve_next_with_target_factory(
+                policy,
+                move |initiator_name| {
+                    *observed_by_server.lock().expect("lock observed identity") =
+                        Some(initiator_name.to_owned());
+                    Ok(target)
+                },
+            )
+        });
+
+        let mut client = TcpStream::connect(address).expect("connect to loopback target");
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("read timeout");
+
+        let initiator = "iqn.1991-05.com.example:client42";
+        let security = login_request(
+            0,
+            1,
+            &format!(
+                "InitiatorName={initiator}\\0TargetName=iqn.2026-01.local.rustdisk:target0\\0SessionType=Normal\\0AuthMethod=None\\0HeaderDigest=None\\0DataDigest=None\\0"
+            ),
+        );
+        client
+            .write_all(&security.encode().expect("encode security login"))
+            .expect("send login");
+        assert_eq!(read_pdu(&mut client).header()[0], 0x23);
+
+        let operational = login_request(
+            1,
+            3,
+            "HeaderDigest=None\\0DataDigest=None\\0MaxConnections=1\\0ErrorRecoveryLevel=0\\0",
+        );
+        client
+            .write_all(&operational.encode().expect("encode operational login"))
+            .expect("send operational login");
+        assert_eq!(read_pdu(&mut client).header()[0], 0x23);
+
+        let mut logout = IscsiPdu::new(0x06);
+        logout.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
+        logout.header_mut()[24..28].copy_from_slice(&11_u32.to_be_bytes());
+        client
+            .write_all(&logout.encode().expect("encode logout"))
+            .expect("send logout");
+        assert_eq!(read_pdu(&mut client).header()[0], 0x26);
+
+        server
+            .join()
+            .expect("server thread")
+            .expect("serve connection");
+        assert_eq!(
+            *observed.lock().expect("lock observed identity"),
+            Some(initiator.to_owned())
+        );
+    }
+
+    #[test]
     fn loopback_server_completes_login_and_scsi_inquiry() {
         let files = Files::new();
         let listener = LoopbackIscsiListener::bind(0).expect("bind loopback listener");
