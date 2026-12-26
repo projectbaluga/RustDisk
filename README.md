@@ -6,7 +6,7 @@ RustDisk is an independent project to build a reliable, high-performance diskles
 
 RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, raw-image access, journal-backed writes, per-client copy-on-write disks, a SCSI command processor, and a loopback-only iSCSI TCP prototype. The prototype supports restricted login and basic SCSI command PDUs, but not CHAP, digests, R2T/Data-Out, multi-session management, or LAN exposure. PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
+> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, raw-image access, journal-backed writes, per-client copy-on-write disks, a SCSI command processor, and a loopback-only iSCSI TCP prototype. The prototype supports restricted login, basic SCSI command PDUs, exact next-CmdSN validation, ExpStatSN bounds checks, and Data-In segmentation according to the initiator's negotiated receive limit. It still lacks CHAP, digests, R2T/Data-Out, multi-session management, and LAN exposure. PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
 
 ## Product goals
 
