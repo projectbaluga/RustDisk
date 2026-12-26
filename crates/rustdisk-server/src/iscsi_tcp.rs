@@ -192,8 +192,7 @@ where
     let mut next_transfer_tag = 1_u32;
 
     loop {
-        let Some(pdu) = incoming_pdus.read_next(&mut stream)?
-        else {
+        let Some(pdu) = incoming_pdus.read_next(&mut stream)? else {
             return Ok(());
         };
         let opcode = pdu.header()[0] & 0x3F;
