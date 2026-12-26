@@ -88,6 +88,7 @@ impl Clone for ChapSecret {
 }
 
 impl ChapSecret {
+    #[cfg(any(windows, test))]
     pub(crate) const fn as_bytes(&self) -> &[u8; CHAP_SECRET_BYTES] {
         &self.0
     }
