@@ -490,8 +490,7 @@ mod tests {
         session
             .handle_login_request(&request(0, 1, true, &security))
             .expect("security stage");
-        let operational =
-            "HeaderDigest=None\0DataDigest=None\0InitialR2T=No\0ImmediateData=Yes\0";
+        let operational = "HeaderDigest=None\0DataDigest=None\0InitialR2T=No\0ImmediateData=Yes\0";
         assert_eq!(
             session.handle_login_request(&request(1, 3, true, operational)),
             Err(LoginError::InvalidParameter("InitialR2T"))
