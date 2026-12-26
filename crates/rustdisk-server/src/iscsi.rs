@@ -1,8 +1,8 @@
 //! iSCSI Basic Header Segment framing and bounded PDU decoding.
 //!
-//! This module handles framing only. Login negotiation, digests, sequence
-//! windows, task management, and TCP session state are separate layers and are
-//! not yet implemented.
+//! This module handles framing only. Login negotiation and the restricted
+//! loopback TCP session live in separate modules. Digests and task management
+//! remain unsupported by the current prototype.
 
 /// iSCSI Basic Header Segment length in bytes.
 pub const BHS_LENGTH: usize = 48;
