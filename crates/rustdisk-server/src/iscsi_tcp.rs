@@ -43,14 +43,41 @@ impl LoopbackIscsiListener {
         let (stream, _) = self.listener.accept()?;
         serve_connection(stream, target, policy)
     }
+
+    /// Accepts one client and provisions its target after the initiator identity
+    /// has completed login negotiation.
+    pub fn serve_next_with_target_factory<F>(
+        &self,
+        policy: LoginPolicy,
+        target_factory: F,
+    ) -> Result<(), IscsiTcpError>
+    where
+        F: FnOnce(&str) -> Result<ScsiTarget, IscsiTcpError>,
+    {
+        let (stream, _) = self.listener.accept()?;
+        serve_connection_with_target_factory(stream, policy, target_factory)
+    }
 }
 
-/// Serves one already-accepted loopback TCP connection.
+/// Serves one already-accepted loopback TCP connection with a pre-opened target.
 pub fn serve_connection(
-    mut stream: TcpStream,
-    mut target: ScsiTarget,
+    stream: TcpStream,
+    target: ScsiTarget,
     policy: LoginPolicy,
 ) -> Result<(), IscsiTcpError> {
+    serve_connection_with_target_factory(stream, policy, move |_| Ok(target))
+}
+
+/// Serves one connection and creates its isolated target after login identifies
+/// the initiator. The factory is invoked at most once per connection.
+pub fn serve_connection_with_target_factory<F>(
+    mut stream: TcpStream,
+    policy: LoginPolicy,
+    target_factory: F,
+) -> Result<(), IscsiTcpError>
+where
+    F: FnOnce(&str) -> Result<ScsiTarget, IscsiTcpError>,
+{
     let peer = stream.peer_addr()?;
     if !peer.ip().is_loopback() {
         return Err(IscsiTcpError::NonLoopbackPeer);
@@ -64,6 +91,8 @@ pub fn serve_connection(
     let mut login = LoginSession::new(policy)?;
     let mut stat_sn = 0_u32;
     let mut expected_cmd_sn = 0_u32;
+    let mut target: Option<ScsiTarget> = None;
+    let mut target_factory = Some(target_factory);
     let mut read_buffer = [0_u8; READ_BUFFER_BYTES];
 
     loop {
@@ -78,6 +107,15 @@ pub fn serve_connection(
             match opcode {
                 0x03 => {
                     let response = login.handle_login_request(&pdu)?;
+                    if login.is_full_feature() && target.is_none() {
+                        let initiator_name = login
+                            .initiator_name()
+                            .ok_or(IscsiTcpError::NotLoggedIn)?;
+                        let factory = target_factory
+                            .take()
+                            .ok_or(IscsiTcpError::NotLoggedIn)?;
+                        target = Some(factory(initiator_name)?);
+                    }
                     stream.write_all(&response.encode()?)?;
                     if login.is_full_feature() {
                         stat_sn = 1;
@@ -88,8 +126,11 @@ pub fn serve_connection(
                     if !login.is_full_feature() {
                         return Err(IscsiTcpError::NotLoggedIn);
                     }
+                    let target = target
+                        .as_mut()
+                        .ok_or(IscsiTcpError::NotLoggedIn)?;
                     let responses = handle_scsi_command(
-                        &mut target,
+                        target,
                         &pdu,
                         &mut stat_sn,
                         &mut expected_cmd_sn,
@@ -393,8 +434,10 @@ pub enum IscsiTcpError {
     InvalidScsiCommand,
     /// An unsupported initiator opcode was received.
     UnsupportedOpcode(u8),
-    /// A sequence counter overflowed.
+    /// A sequence counter or target provisioning operation failed.
     SequenceOverflow,
+    /// The target could not be provisioned for the logged-in initiator.
+    TargetInitialization(String),
     /// Initiator CmdSN did not match the next expected command.
     InvalidCommandSequence {
         /// Next CmdSN expected by the target.
