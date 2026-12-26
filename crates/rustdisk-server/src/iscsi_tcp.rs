@@ -71,9 +71,11 @@ impl LoopbackIscsiListener {
                         stream,
                         session_policy,
                         move |initiator_name| {
-                            session_registry.open_target(initiator_name).map_err(|error| {
-                                IscsiTcpError::TargetInitialization(error.to_string())
-                            })
+                            session_registry
+                                .open_target(initiator_name)
+                                .map_err(|error| {
+                                    IscsiTcpError::TargetInitialization(error.to_string())
+                                })
                         },
                     );
                     if let Err(error) = result {
