@@ -45,6 +45,8 @@ pub enum CowDiskError {
     DisposablePathExists,
     /// Block size is zero or cannot be represented.
     InvalidBlockSize,
+    /// Base, overlay, and journal paths must identify separate files.
+    AliasedPaths,
 }
 
 impl fmt::Display for CowDiskError {
@@ -101,10 +103,21 @@ impl CowDisk {
             return Err(CowDiskError::InvalidBlockSize);
         }
 
-        let base = ReadOnlyRawImage::open(&base_path, logical_block_size_bytes)?;
-        let capacity_blocks = base.geometry().capacity_blocks();
+        let base_path = base_path.as_ref();
         let overlay_path = overlay_path.as_ref().to_path_buf();
         let journal_path = journal_path.as_ref().to_path_buf();
+        let base_identity = normalized_path(base_path)?;
+        let overlay_identity = normalized_path(&overlay_path)?;
+        let journal_identity = normalized_path(&journal_path)?;
+        if base_identity == overlay_identity
+            || base_identity == journal_identity
+            || overlay_identity == journal_identity
+        {
+            return Err(CowDiskError::AliasedPaths);
+        }
+
+        let base = ReadOnlyRawImage::open(base_path, logical_block_size_bytes)?;
+        let capacity_blocks = base.geometry().capacity_blocks();
 
         if mode == OverlayMode::Disposable && (overlay_path.exists() || journal_path.exists()) {
             return Err(CowDiskError::DisposablePathExists);
@@ -238,6 +251,19 @@ impl CowDisk {
     }
 }
 
+fn normalized_path(path: &Path) -> io::Result<PathBuf> {
+    if path.exists() {
+        return fs::canonicalize(path);
+    }
+
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "storage path must name a file")
+    })?;
+    Ok(fs::canonicalize(parent)?.join(file_name))
+}
+
 impl Drop for CowDisk {
     fn drop(&mut self) {
         if self.mode == OverlayMode::Disposable {
@@ -312,6 +338,22 @@ mod tests {
         disk.read_blocks(BlockRange::new(3, 1), &mut block)
             .expect("unmodified base");
         assert_eq!(block, vec![0x31; 512]);
+        assert_eq!(fs::read(&files.base).expect("read shared base"), vec![0x31; 4096]);
+    }
+
+    #[test]
+    fn rejects_paths_that_alias_the_shared_base() {
+        let files = Files::new();
+        assert!(matches!(
+            CowDisk::open(
+                &files.base,
+                &files.base,
+                &files.journal,
+                512,
+                OverlayMode::Persistent,
+            ),
+            Err(super::CowDiskError::AliasedPaths)
+        ));
     }
 
     #[test]
