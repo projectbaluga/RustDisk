@@ -694,9 +694,15 @@ mod tests {
             std::process::id()
         ));
         let committed = committed_bytes();
-        let begin = record(4, TransactionRecordKind::Begin, Vec::new())
-            .encode()
-            .expect("encode begin");
+        let begin = TransactionRecord {
+            sequence: 4,
+            transaction_id: 77,
+            kind: TransactionRecordKind::Begin,
+            byte_offset: 0,
+            payload: Vec::new(),
+        }
+        .encode()
+        .expect("encode begin");
         let pending_write = TransactionRecord {
             sequence: 5,
             transaction_id: 77,
@@ -711,16 +717,27 @@ mod tests {
         bytes.extend_from_slice(&pending_write);
         std::fs::write(&path, &bytes).expect("write pending journal");
         {
-            let (_journal, recovered) =
+            let (journal, recovered) =
                 FileTransactionJournal::open(&path).expect("recover journal");
             assert_eq!(recovered.len(), 1);
             assert_eq!(recovered[0].transaction_id, 42);
+            journal
+                .append_transaction(
+                    1002,
+                    &[TransactionWrite {
+                        byte_offset: 16384,
+                        payload: b"after recovery".to_vec(),
+                    }],
+                )
+                .expect("append after recovery");
         }
         let recovered_bytes = std::fs::read(&path).expect("read recovered journal");
         let scan = scan_transactions(&recovered_bytes).expect("scan recovered journal");
-        assert_eq!(scan.last_sequence, 5);
-        assert_eq!(scan.last_committed_sequence, 3);
+        assert_eq!(scan.last_sequence, 6);
+        assert_eq!(scan.last_committed_sequence, 6);
         assert_eq!(scan.pending_transaction_id, None);
+        assert_eq!(scan.committed.len(), 2);
+        assert_eq!(scan.committed[1].transaction_id, 1002);
         std::fs::remove_file(path).expect("remove journal");
     }
 }
