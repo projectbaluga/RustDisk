@@ -1,8 +1,8 @@
 //! Restricted iSCSI login negotiation for the initial loopback prototype.
 //!
 //! Only unauthenticated login with digest negotiation disabled is supported.
-//! A future TCP server must bind this policy to loopback only; it must not
-//! expose this login mode to an untrusted or shared network.
+//! The TCP wrapper enforces loopback peer addresses and binds to 127.0.0.1;
+//! this login mode must never be exposed to an untrusted or shared network.
 
 use std::collections::BTreeMap;
 
