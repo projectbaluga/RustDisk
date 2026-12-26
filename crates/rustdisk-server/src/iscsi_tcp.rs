@@ -418,10 +418,9 @@ impl IncomingPduBuffer {
                     });
                 }
 
-                let expected_offset = output
-                    .len()
-                    .checked_add(burst_received)
-                    .ok_or(IscsiTcpError::SequenceOverflow)?;
+                // output already includes every accepted Data-Out segment,
+                // so its current length is the absolute next command-buffer offset.
+                let expected_offset = output.len();
                 let actual_offset = u32::from_be_bytes(
                     header[40..44]
                         .try_into()
