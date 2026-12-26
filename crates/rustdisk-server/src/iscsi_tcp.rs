@@ -872,6 +872,10 @@ impl std::error::Error for IscsiTcpError {}
 #[cfg(test)]
 mod tests {
     use super::LoopbackIscsiListener;
+    use crate::chap::{
+        ChapAuthConfig, ChapCredentialStore, ChapSecret, chap_md5_response, decode_binary_value,
+        encode_binary_value,
+    };
     use crate::iscsi::{IscsiPdu, IscsiStreamDecoder};
     use crate::login::LoginPolicy;
     use crate::scsi::ScsiTarget;
@@ -1413,6 +1417,134 @@ mod tests {
             .join()
             .expect("server thread")
             .expect("serve connection");
+    }
+
+    #[test]
+    fn loopback_server_completes_chap_authentication_before_scsi_access() {
+        let files = Files::new();
+        let listener = LoopbackIscsiListener::bind(0).expect("bind loopback listener");
+        let address = listener.local_addr().expect("listener address");
+        let target = files.target();
+        let initiator_name = "iqn.1991-05.com.example:chap-client";
+        let target_name = "iqn.2026-01.local.rustdisk:target0";
+        let initiator_secret =
+            ChapSecret::from_bytes(b"initiator-secret").expect("16-byte CHAP secret");
+        let mut credentials = ChapCredentialStore::new();
+        credentials
+            .insert(initiator_name, initiator_secret.clone())
+            .expect("provision initiator credential");
+        let authentication =
+            ChapAuthConfig::new(credentials, target_name, None, false).expect("CHAP config");
+        let policy = LoginPolicy {
+            target_name: target_name.to_owned(),
+            max_recv_data_segment_length: 256 * 1024,
+            allow_unauthenticated_loopback: false,
+        };
+
+        let server = thread::spawn(move || {
+            listener.serve_next_with_chap_target_factory(policy, authentication, move |_| {
+                Ok(target)
+            })
+        });
+        let mut client = TcpStream::connect(address).expect("connect to loopback target");
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("read timeout");
+
+        let security = login_request(
+            0,
+            1,
+            "InitiatorName=iqn.1991-05.com.example:chap-client\0TargetName=iqn.2026-01.local.rustdisk:target0\0SessionType=Normal\0AuthMethod=CHAP\0",
+        );
+        client
+            .write_all(&security.encode().expect("encode CHAP method login"))
+            .expect("send CHAP method login");
+        let method_response = read_pdu(&mut client);
+        assert_eq!(method_response.header()[0], 0x23);
+        assert_eq!(method_response.header()[1] & 0x80, 0);
+        let method_text = std::str::from_utf8(method_response.data_segment()).expect("UTF-8 CHAP method");
+        assert!(method_text.contains("AuthMethod=CHAP\0"));
+
+        let mut algorithm = IscsiPdu::new(0x03);
+        algorithm.header_mut()[1] = 0; // Security stage, no transition.
+        algorithm.header_mut()[8..14].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        algorithm.header_mut()[16..20].copy_from_slice(&9_u32.to_be_bytes());
+        algorithm.header_mut()[24..28].copy_from_slice(&10_u32.to_be_bytes());
+        algorithm.set_data_segment(b"CHAP_A=5\0".to_vec());
+        client
+            .write_all(&algorithm.encode().expect("encode CHAP algorithm"))
+            .expect("send CHAP algorithm");
+        let challenge_response = read_pdu(&mut client);
+        assert_eq!(challenge_response.header()[1] & 0x80, 0);
+        let challenge_text =
+            std::str::from_utf8(challenge_response.data_segment()).expect("UTF-8 CHAP challenge");
+        let parameters = challenge_text
+            .split_terminator('\0')
+            .map(|entry| entry.split_once('=').expect("CHAP key/value"))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(parameters.get("CHAP_A"), Some(&"5"));
+        let identifier = parameters
+            .get("CHAP_I")
+            .expect("CHAP identifier")
+            .parse::<u8>()
+            .expect("decimal identifier");
+        let challenge = decode_binary_value(parameters.get("CHAP_C").expect("CHAP challenge"), 16)
+            .expect("binary challenge");
+        let challenge: [u8; 16] = challenge.try_into().expect("16-byte challenge");
+        let response = chap_md5_response(identifier, &initiator_secret, &challenge);
+        let response_text = format!(
+            "CHAP_N={initiator_name}\0CHAP_R={}\0",
+            encode_binary_value(&response)
+        );
+        let authenticated = login_request(0, 1, &response_text);
+        client
+            .write_all(&authenticated.encode().expect("encode CHAP response"))
+            .expect("send CHAP response");
+        let authenticated_response = read_pdu(&mut client);
+        assert_eq!(authenticated_response.header()[0], 0x23);
+        assert_ne!(authenticated_response.header()[1] & 0x80, 0);
+
+        let operational = login_request(
+            1,
+            3,
+            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0",
+        );
+        client
+            .write_all(&operational.encode().expect("encode operational login"))
+            .expect("send operational login");
+        let operational_response = read_pdu(&mut client);
+        assert_eq!(operational_response.header()[0], 0x23);
+        assert_ne!(operational_response.header()[1] & 0x80, 0);
+        assert_eq!(
+            u16::from_be_bytes([
+                operational_response.header()[14],
+                operational_response.header()[15]
+            ]),
+            1
+        );
+
+        let mut command = IscsiPdu::new(0x01);
+        command.header_mut()[1] = 0xC0; // Final + read.
+        command.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
+        command.header_mut()[20..24].copy_from_slice(&36_u32.to_be_bytes());
+        command.header_mut()[24..28].copy_from_slice(&11_u32.to_be_bytes());
+        command.header_mut()[28..32].copy_from_slice(&1_u32.to_be_bytes());
+        let mut cdb = [0_u8; 16];
+        cdb[0] = 0x12;
+        cdb[4] = 36;
+        command.header_mut()[32..48].copy_from_slice(&cdb);
+        client
+            .write_all(&command.encode().expect("encode post-CHAP SCSI inquiry"))
+            .expect("send post-CHAP SCSI inquiry");
+        let inquiry = read_pdu(&mut client);
+        assert_eq!(inquiry.header()[0], 0x25);
+        assert_eq!(&inquiry.data_segment()[8..16], b"RUSTDISK");
+
+        drop(client);
+        server
+            .join()
+            .expect("CHAP server thread")
+            .expect("serve CHAP connection");
     }
 
     #[test]
