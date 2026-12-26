@@ -426,6 +426,22 @@ mod tests {
     }
 
     #[test]
+    fn command_sequence_overflow_does_not_mutate_login_state() {
+        let mut session = session();
+        let text = security_text("iqn.2026-01.local.rustdisk:target0", "None");
+        let mut request = request(0, 1, true, &text);
+        request.header_mut()[24..28].copy_from_slice(&u32::MAX.to_be_bytes());
+
+        assert_eq!(
+            session.handle_login_request(&request),
+            Err(LoginError::SequenceOverflow)
+        );
+        assert_eq!(session.stage(), LoginStage::Security);
+        assert_eq!(session.initiator_name(), None);
+        assert_eq!(session.next_cmd_sn(), 0);
+    }
+
+    #[test]
     fn rejects_target_name_mismatch() {
         let mut session = session();
         let text = security_text("iqn.wrong:target", "None");
