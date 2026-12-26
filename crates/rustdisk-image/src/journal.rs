@@ -49,14 +49,22 @@ pub enum JournalError {
     UnsupportedVersion(u16),
     UnsupportedRecordKind(u16),
     ZeroSequence,
-    SequenceDiscontinuity { expected: u64, actual: u64 },
+    SequenceDiscontinuity {
+        expected: u64,
+        actual: u64,
+    },
     EmptyPayload,
     PayloadTooLarge,
-    ChecksumMismatch { sequence: u64 },
+    ChecksumMismatch {
+        sequence: u64,
+    },
     LengthOverflow,
     JournalTooLarge,
     Poisoned,
-    Io { kind: std::io::ErrorKind, message: String },
+    Io {
+        kind: std::io::ErrorKind,
+        message: String,
+    },
 }
 
 impl fmt::Display for JournalError {
@@ -83,7 +91,10 @@ impl fmt::Display for JournalError {
             }
             Self::LengthOverflow => write!(f, "journal record length overflow"),
             Self::JournalTooLarge => write!(f, "journal exceeds the configured 256 MiB limit"),
-            Self::Poisoned => write!(f, "journal is poisoned after an uncertain I/O failure; reopen for recovery"),
+            Self::Poisoned => write!(
+                f,
+                "journal is poisoned after an uncertain I/O failure; reopen for recovery"
+            ),
             Self::Io { message, .. } => write!(f, "journal I/O failed: {message}"),
         }
     }
@@ -215,7 +226,6 @@ pub fn scan_journal(bytes: &[u8]) -> Result<JournalScan, JournalError> {
     })
 }
 
-
 /// File-backed journal with serialized append and a durability barrier.
 ///
 /// A successful append means the encoded record was written and
@@ -258,10 +268,12 @@ impl FileJournal {
             file.set_len(scan.valid_bytes as u64).map_err(io_error)?;
             file.sync_data().map_err(io_error)?;
         }
-        let next_sequence = scan
-            .records
-            .last()
-            .map_or(Ok(1), |record| record.sequence.checked_add(1).ok_or(JournalError::LengthOverflow))?;
+        let next_sequence = scan.records.last().map_or(Ok(1), |record| {
+            record
+                .sequence
+                .checked_add(1)
+                .ok_or(JournalError::LengthOverflow)
+        })?;
         file.seek(SeekFrom::End(0)).map_err(io_error)?;
         Ok(Self {
             state: std::sync::Mutex::new(FileJournalState {
@@ -286,7 +298,9 @@ impl FileJournal {
             return Err(JournalError::Poisoned);
         }
         let sequence = state.next_sequence;
-        let following_sequence = sequence.checked_add(1).ok_or(JournalError::LengthOverflow)?;
+        let following_sequence = sequence
+            .checked_add(1)
+            .ok_or(JournalError::LengthOverflow)?;
         let record = JournalRecord {
             sequence,
             byte_offset,
@@ -455,7 +469,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "rustdisk-journal-test-{}-{}.log",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
         ));
         {
             let journal = super::FileJournal::open(&path).expect("open journal");
@@ -478,7 +495,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "rustdisk-journal-tail-{}-{}.log",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
         ));
         let complete = record(1, 0, b"complete").encode().expect("encode record");
         let mut bytes = complete.clone();
@@ -486,7 +506,10 @@ mod tests {
         std::fs::write(&path, bytes).expect("write journal with torn tail");
         {
             let journal = super::FileJournal::open(&path).expect("recover journal");
-            assert_eq!(journal.append(16, b"next").expect("append after recovery"), 2);
+            assert_eq!(
+                journal.append(16, b"next").expect("append after recovery"),
+                2
+            );
         }
         let recovered = std::fs::read(&path).expect("read recovered journal");
         let scan = scan_journal(&recovered).expect("scan recovered journal");
@@ -501,13 +524,23 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "rustdisk-journal-concurrent-{}-{}.log",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
         ));
         let journal = std::sync::Arc::new(super::FileJournal::open(&path).expect("open journal"));
         let workers: Vec<_> = (0..8_u64)
             .map(|index| {
                 let journal = std::sync::Arc::clone(&journal);
-                std::thread::spawn(move || journal.append(index * 512, &[u8::try_from(index).expect("worker index"); 32]).expect("concurrent append"))
+                std::thread::spawn(move || {
+                    journal
+                        .append(
+                            index * 512,
+                            &[u8::try_from(index).expect("worker index"); 32],
+                        )
+                        .expect("concurrent append")
+                })
             })
             .collect();
         let mut sequences: Vec<_> = workers.into_iter().map(|worker| worker.join().expect("worker")).collect();
