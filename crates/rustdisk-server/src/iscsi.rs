@@ -114,6 +114,8 @@ pub enum PduError {
     },
     /// Non-zero bytes were found in the alignment padding.
     InvalidPadding,
+    /// The bounded stream buffer could not make progress on a full buffer.
+    ReceiveBufferExceeded,
 }
 
 /// Decodes one PDU from the beginning of a TCP byte stream.
@@ -171,6 +173,68 @@ pub fn decode_pdu(
         },
         total_length,
     )))
+}
+
+/// Bounded incremental decoder for fragmented and coalesced TCP reads.
+pub struct IscsiStreamDecoder {
+    buffer: Vec<u8>,
+    maximum_data_segment_length: usize,
+    maximum_buffered_bytes: usize,
+}
+
+impl IscsiStreamDecoder {
+    /// Creates a decoder with a maximum data-segment length.
+    pub fn new(maximum_data_segment_length: usize) -> Result<Self, PduError> {
+        if maximum_data_segment_length > 0x00FF_FFFF {
+            return Err(PduError::DataSegmentTooLarge);
+        }
+        let maximum_buffered_bytes = BHS_LENGTH
+            .checked_add(255 * 4)
+            .and_then(|length| length.checked_add(maximum_data_segment_length))
+            .and_then(|length| length.checked_add(3))
+            .ok_or(PduError::LengthOverflow)?;
+        Ok(Self {
+            buffer: Vec::new(),
+            maximum_data_segment_length,
+            maximum_buffered_bytes,
+        })
+    }
+
+    /// Appends bytes and returns every complete PDU now available.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<IscsiPdu>, PduError> {
+        let mut decoded = Vec::new();
+        let mut offset = 0;
+
+        while offset < bytes.len() {
+            self.decode_available(&mut decoded)?;
+            let available = self.maximum_buffered_bytes.saturating_sub(self.buffer.len());
+            if available == 0 {
+                return Err(PduError::ReceiveBufferExceeded);
+            }
+            let take = available.min(bytes.len() - offset);
+            self.buffer.extend_from_slice(&bytes[offset..offset + take]);
+            offset += take;
+        }
+
+        self.decode_available(&mut decoded)?;
+        Ok(decoded)
+    }
+
+    /// Returns the number of bytes retained for an incomplete PDU.
+    #[must_use]
+    pub fn buffered_len(&self) -> usize {
+        self.buffer.len()
+    }
+
+    fn decode_available(&mut self, output: &mut Vec<IscsiPdu>) -> Result<(), PduError> {
+        while let Some((pdu, consumed)) =
+            decode_pdu(&self.buffer, self.maximum_data_segment_length)?
+        {
+            self.buffer.drain(..consumed);
+            output.push(pdu);
+        }
+        Ok(())
+    }
 }
 
 fn padding_length(data_length: usize) -> usize {
@@ -252,6 +316,34 @@ mod tests {
         *encoded.last_mut().expect("padding byte") = 1;
 
         assert_eq!(decode_pdu(&encoded, 1024), Err(PduError::InvalidPadding));
+    }
+
+    #[test]
+    fn incremental_decoder_handles_fragmented_tcp_reads() {
+        let mut pdu = IscsiPdu::new(0x01);
+        pdu.set_data_segment(vec![0x5A; 17]);
+        let encoded = pdu.encode().expect("encode PDU");
+        let mut decoder = super::IscsiStreamDecoder::new(1024).expect("create decoder");
+
+        assert!(decoder.push(&encoded[..13]).expect("first fragment").is_empty());
+        assert_eq!(decoder.buffered_len(), 13);
+        let decoded = decoder.push(&encoded[13..]).expect("remaining fragment");
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].data_segment(), &[0x5A; 17]);
+        assert_eq!(decoder.buffered_len(), 0);
+    }
+
+    #[test]
+    fn incremental_decoder_returns_all_coalesced_pdus() {
+        let first = IscsiPdu::new(0x00).encode().expect("encode first");
+        let second = IscsiPdu::new(0x01).encode().expect("encode second");
+        let stream = [first.as_slice(), second.as_slice()].concat();
+        let mut decoder = super::IscsiStreamDecoder::new(1024).expect("create decoder");
+
+        let decoded = decoder.push(&stream).expect("decode stream");
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].header()[0], 0x00);
+        assert_eq!(decoded[1].header()[0], 0x01);
     }
 
     #[test]
