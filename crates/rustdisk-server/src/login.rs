@@ -89,6 +89,7 @@ pub struct LoginSession {
     isid: Option<[u8; 6]>,
     tsih: u16,
     next_cmd_sn: u32,
+    initiator_max_recv_data_segment_length: u32,
 }
 
 impl LoginSession {
@@ -113,6 +114,7 @@ impl LoginSession {
             isid: None,
             tsih: 0,
             next_cmd_sn: 0,
+            initiator_max_recv_data_segment_length: 8192,
         })
     }
 
@@ -138,6 +140,12 @@ impl LoginSession {
     #[must_use]
     pub const fn next_cmd_sn(&self) -> u32 {
         self.next_cmd_sn
+    }
+
+    /// Returns the maximum Data-In segment length accepted by the initiator.
+    #[must_use]
+    pub const fn initiator_max_recv_data_segment_length(&self) -> u32 {
+        self.initiator_max_recv_data_segment_length
     }
 
     /// Processes one Login Request and returns a Login Response.
@@ -170,7 +178,16 @@ impl LoginSession {
         let parameters = parse_text_segment(request.data_segment())?;
         let response_parameters = match self.stage {
             LoginStage::Security => self.negotiate_security(&parameters, request)?,
-            LoginStage::Operational => self.negotiate_operational(&parameters)?,
+            LoginStage::Operational => {
+                let response = self.negotiate_operational(&parameters)?;
+                self.initiator_max_recv_data_segment_length = parameters
+                    .get("MaxRecvDataSegmentLength")
+                    .map(|value| value.parse::<u32>())
+                    .transpose()
+                    .map_err(|_| LoginError::InvalidParameter("MaxRecvDataSegmentLength"))?
+                    .unwrap_or(8192);
+                response
+            }
             LoginStage::FullFeature => return Err(LoginError::UnexpectedStage),
         };
 
@@ -237,6 +254,18 @@ impl LoginSession {
         validate_numeric_parameter(parameters, "MaxConnections", 1)?;
         validate_numeric_parameter(parameters, "ErrorRecoveryLevel", 0)?;
 
+        let initiator_max_recv = parameters
+            .get("MaxRecvDataSegmentLength")
+            .map(|value| {
+                value
+                    .parse::<u32>()
+                    .map_err(|_| LoginError::InvalidParameter("MaxRecvDataSegmentLength"))
+            })
+            .transpose()?
+            .unwrap_or(8192);
+        if !(512..=0x00FF_FFFF).contains(&initiator_max_recv) {
+            return Err(LoginError::InvalidParameter("MaxRecvDataSegmentLength"));
+        }
         let mut response = BTreeMap::new();
         response.insert("HeaderDigest".to_owned(), "None".to_owned());
         response.insert("DataDigest".to_owned(), "None".to_owned());
@@ -423,6 +452,36 @@ mod tests {
                 .unwrap(),
             "262144"
         );
+    }
+
+    #[test]
+    fn operational_stage_records_and_validates_initiator_receive_limit() {
+        let mut session = session();
+        let security = security_text("iqn.2026-01.local.rustdisk:target0", "None");
+        session
+            .handle_login_request(&request(0, 1, true, &security))
+            .expect("security stage");
+        let operational = "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0MaxRecvDataSegmentLength=1024\0";
+        session
+            .handle_login_request(&request(1, 3, true, operational))
+            .expect("operational stage");
+        assert_eq!(session.initiator_max_recv_data_segment_length(), 1024);
+    }
+
+    #[test]
+    fn operational_stage_rejects_too_small_initiator_receive_limit() {
+        let mut session = session();
+        let security = security_text("iqn.2026-01.local.rustdisk:target0", "None");
+        session
+            .handle_login_request(&request(0, 1, true, &security))
+            .expect("security stage");
+        let operational = "HeaderDigest=None\0DataDigest=None\0MaxRecvDataSegmentLength=128\0";
+        assert_eq!(
+            session.handle_login_request(&request(1, 3, true, operational)),
+            Err(LoginError::InvalidParameter("MaxRecvDataSegmentLength"))
+        );
+        assert_eq!(session.stage(), LoginStage::Operational);
+        assert_eq!(session.initiator_max_recv_data_segment_length(), 8192);
     }
 
     #[test]
