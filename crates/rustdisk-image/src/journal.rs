@@ -543,7 +543,10 @@ mod tests {
                 })
             })
             .collect();
-        let mut sequences: Vec<_> = workers.into_iter().map(|worker| worker.join().expect("worker")).collect();
+        let mut sequences: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("worker"))
+            .collect();
         sequences.sort_unstable();
         assert_eq!(sequences, (1..=8).collect::<Vec<_>>());
         drop(journal);
@@ -552,5 +555,4 @@ mod tests {
         assert_eq!(scan.records.len(), 8);
         std::fs::remove_file(path).expect("remove journal");
     }
-
 }

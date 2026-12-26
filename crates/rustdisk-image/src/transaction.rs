@@ -49,8 +49,8 @@ impl TransactionRecord {
     /// Encodes a record with a CRC-32C frame checksum.
     pub fn encode(&self) -> Result<Vec<u8>, TransactionError> {
         validate_record(self)?;
-        let payload_length = u32::try_from(self.payload.len())
-            .map_err(|_| TransactionError::PayloadTooLarge)?;
+        let payload_length =
+            u32::try_from(self.payload.len()).map_err(|_| TransactionError::PayloadTooLarge)?;
         let mut bytes = Vec::with_capacity(HEADER_LENGTH + self.payload.len());
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&VERSION.to_le_bytes());
@@ -199,8 +199,8 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
                 if *active_id != transaction_id {
                     return Err(TransactionError::TransactionIdMismatch);
                 }
-                let payload_len = u32::try_from(payload.len())
-                    .map_err(|_| TransactionError::PayloadTooLarge)?;
+                let payload_len =
+                    u32::try_from(payload.len()).map_err(|_| TransactionError::PayloadTooLarge)?;
                 digest_input.extend_from_slice(&byte_offset.to_le_bytes());
                 digest_input.extend_from_slice(&payload_len.to_le_bytes());
                 digest_input.extend_from_slice(payload);
@@ -298,16 +298,18 @@ fn crc32c(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        scan_transactions, TransactionError, TransactionRecord, TransactionRecordKind,
-    };
+    use super::{TransactionError, TransactionRecord, TransactionRecordKind, scan_transactions};
 
     fn record(sequence: u64, kind: TransactionRecordKind, payload: Vec<u8>) -> TransactionRecord {
         TransactionRecord {
             sequence,
             transaction_id: 42,
             kind,
-            byte_offset: if kind == TransactionRecordKind::Write { 4096 } else { 0 },
+            byte_offset: if kind == TransactionRecordKind::Write {
+                4096
+            } else {
+                0
+            },
             payload,
         }
     }
@@ -366,7 +368,10 @@ mod tests {
         let mut bytes = committed_bytes();
         let last = bytes.len() - 8;
         bytes[last..last + 4].copy_from_slice(&9_u32.to_le_bytes());
-        let checksum = super::crc32c_parts(&bytes[bytes.len() - 8 - 52..bytes.len() - 8 - 4], &bytes[bytes.len() - 8..]);
+        let checksum = super::crc32c_parts(
+            &bytes[bytes.len() - 8 - 52..bytes.len() - 8 - 4],
+            &bytes[bytes.len() - 8..],
+        );
         let checksum_offset = bytes.len() - 8 - 4;
         bytes[checksum_offset..checksum_offset + 4].copy_from_slice(&checksum.to_le_bytes());
         assert!(matches!(
