@@ -108,12 +108,17 @@ pub enum TransactionError {
     UnsupportedVersion(u16),
     UnknownRecordKind(u16),
     ZeroSequence,
-    SequenceDiscontinuity { expected: u64, actual: u64 },
+    SequenceDiscontinuity {
+        expected: u64,
+        actual: u64,
+    },
     ZeroTransactionId,
     InvalidRecordShape,
     PayloadTooLarge,
     JournalTooLarge,
-    ChecksumMismatch { sequence: u64 },
+    ChecksumMismatch {
+        sequence: u64,
+    },
     NestedTransaction,
     MissingTransaction,
     TransactionIdMismatch,
@@ -121,7 +126,10 @@ pub enum TransactionError {
     DuplicateTransactionId(u128),
     Poisoned,
     JournalTooLargeAfterAppend,
-    Io { kind: std::io::ErrorKind, message: String },
+    Io {
+        kind: std::io::ErrorKind,
+        message: String,
+    },
     LengthOverflow,
 }
 
@@ -275,7 +283,6 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
     })
 }
 
-
 /// File-backed transaction journal.
 ///
 /// The writer serializes callers within this process. It does not acquire an
@@ -322,7 +329,8 @@ impl FileTransactionJournal {
 
         let truncate_to = scan.pending_start_bytes.unwrap_or(scan.valid_bytes);
         if scan.pending_start_bytes.is_some() || scan.incomplete_tail {
-            file.set_len(truncate_to as u64).map_err(transaction_io_error)?;
+            file.set_len(truncate_to as u64)
+                .map_err(transaction_io_error)?;
             file.sync_data().map_err(transaction_io_error)?;
         }
 
@@ -451,10 +459,19 @@ impl FileTransactionJournal {
         }
 
         let result = (|| {
-            state.file.seek(SeekFrom::End(0)).map_err(transaction_io_error)?;
-            state.file.write_all(&data_frames).map_err(transaction_io_error)?;
+            state
+                .file
+                .seek(SeekFrom::End(0))
+                .map_err(transaction_io_error)?;
+            state
+                .file
+                .write_all(&data_frames)
+                .map_err(transaction_io_error)?;
             state.file.sync_data().map_err(transaction_io_error)?;
-            state.file.write_all(&commit_frame).map_err(transaction_io_error)?;
+            state
+                .file
+                .write_all(&commit_frame)
+                .map_err(transaction_io_error)?;
             state.file.sync_data().map_err(transaction_io_error)?;
             Ok::<(), TransactionError>(())
         })();
@@ -637,13 +654,21 @@ mod tests {
             std::process::id()
         ));
         let writes = vec![
-            TransactionWrite { byte_offset: 4096, payload: b"first".to_vec() },
-            TransactionWrite { byte_offset: 8192, payload: b"second".to_vec() },
+            TransactionWrite {
+                byte_offset: 4096,
+                payload: b"first".to_vec(),
+            },
+            TransactionWrite {
+                byte_offset: 8192,
+                payload: b"second".to_vec(),
+            },
         ];
         {
             let (journal, recovered) = FileTransactionJournal::open(&path).expect("open journal");
             assert!(recovered.is_empty());
-            journal.append_transaction(1001, &writes).expect("commit transaction");
+            journal
+                .append_transaction(1001, &writes)
+                .expect("commit transaction");
         }
         {
             let (journal, recovered) = FileTransactionJournal::open(&path).expect("reopen journal");
@@ -670,20 +695,24 @@ mod tests {
         ));
         let committed = committed_bytes();
         let begin = record(4, TransactionRecordKind::Begin, Vec::new())
-            .encode().expect("encode begin");
+            .encode()
+            .expect("encode begin");
         let pending_write = TransactionRecord {
             sequence: 5,
             transaction_id: 77,
             kind: TransactionRecordKind::Write,
             byte_offset: 12288,
             payload: b"uncommitted".to_vec(),
-        }.encode().expect("encode pending write");
+        }
+        .encode()
+        .expect("encode pending write");
         let mut bytes = committed;
         bytes.extend_from_slice(&begin);
         bytes.extend_from_slice(&pending_write);
         std::fs::write(&path, &bytes).expect("write pending journal");
         {
-            let (_journal, recovered) = FileTransactionJournal::open(&path).expect("recover journal");
+            let (_journal, recovered) =
+                FileTransactionJournal::open(&path).expect("recover journal");
             assert_eq!(recovered.len(), 1);
             assert_eq!(recovered[0].transaction_id, 42);
         }
@@ -694,5 +723,4 @@ mod tests {
         assert_eq!(scan.pending_transaction_id, None);
         std::fs::remove_file(path).expect("remove journal");
     }
-
 }
