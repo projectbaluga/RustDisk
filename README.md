@@ -52,6 +52,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | PRD, SRS and architecture baseline | Documented |
 | Checked block geometry and LBA range conversion | Implemented in core; Windows and Ubuntu CI passed |
 | Read-only raw-image reader | Implemented in rustdisk-image; Windows and Ubuntu CI passed |
+| Committed transaction replay | Implemented with exclusive image locking, full-range prevalidation, positional writes, and per-transaction sync; CI pending |
 | iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
 | Dependency/license audit and compatibility matrix | Drafted |
 | Minimal Rust workspace | Created |
@@ -66,7 +67,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. Writable backing-image I/O, network services, and client boot are not yet implemented.
+The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. Direct writable-image APIs are still withheld. A recovery primitive can replay validated committed journal transactions idempotently into an image while holding an exclusive lock; it prevalidates every write range before mutation and syncs after each transaction. Journal checkpoint/retirement and an integrated write path are still not implemented. Network services and client boot are also not yet implemented.
 
 ## Documentation
 
@@ -90,7 +91,7 @@ The server executable provides help/version output, read-only `inspect-image`, a
 ## Workspace components
 
 - rustdisk-core — shared domain types and validated block geometry.
-- rustdisk-image — read-only raw-image access with bounded positional reads.
+- rustdisk-image — read-only raw-image access, transaction journaling, and guarded committed-transaction replay.
 - rustdisk-server — local CLI for raw-image creation and inspection; no network services are started.
 
 ## Workspace commands
