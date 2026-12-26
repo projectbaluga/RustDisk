@@ -337,17 +337,21 @@ fn consume_command_sequence(
             .try_into()
             .map_err(|_| IscsiTcpError::InvalidScsiCommand)?,
     );
-    if exp_stat_sn > stat_sn {
+    if serial_number_is_after(exp_stat_sn, stat_sn) {
         return Err(IscsiTcpError::InvalidStatSequence {
             maximum: stat_sn,
             actual: exp_stat_sn,
         });
     }
-    let next_cmd_sn = cmd_sn
-        .checked_add(1)
-        .ok_or(IscsiTcpError::SequenceOverflow)?;
+    // CmdSN is a 32-bit serial number; the next value after MAX is zero.
+    let next_cmd_sn = cmd_sn.wrapping_add(1);
     *expected_cmd_sn = next_cmd_sn;
     Ok(next_cmd_sn)
+}
+
+/// Compares 32-bit iSCSI sequence numbers using serial-number arithmetic.
+fn serial_number_is_after(candidate: u32, reference: u32) -> bool {
+    (candidate.wrapping_sub(reference) as i32) > 0
 }
 
 fn make_empty_text_response(request: &IscsiPdu, stat_sn: u32, next_cmd_sn: u32) -> IscsiPdu {
@@ -561,6 +565,43 @@ mod tests {
             })
         ));
         assert_eq!(expected, 8);
+    }
+
+    #[test]
+    fn command_and_status_sequences_handle_u32_wraparound() {
+        let mut request = IscsiPdu::new(0x01);
+        request.header_mut()[24..28].copy_from_slice(&u32::MAX.to_be_bytes());
+        request.header_mut()[28..32].copy_from_slice(&u32::MAX.to_be_bytes());
+        let mut expected = u32::MAX;
+
+        let next = super::consume_command_sequence(&request, &mut expected, 0)
+            .expect("accept previous ExpStatSN across wrap");
+        assert_eq!(next, 0);
+        assert_eq!(expected, 0);
+
+        request.header_mut()[24..28].copy_from_slice(&0_u32.to_be_bytes());
+        request.header_mut()[28..32].copy_from_slice(&0_u32.to_be_bytes());
+        let next = super::consume_command_sequence(&request, &mut expected, 0)
+            .expect("accept wrapped CmdSN and current ExpStatSN");
+        assert_eq!(next, 1);
+        assert_eq!(expected, 1);
+    }
+
+    #[test]
+    fn rejects_future_exp_statsn_across_wraparound() {
+        let mut request = IscsiPdu::new(0x01);
+        request.header_mut()[24..28].copy_from_slice(&5_u32.to_be_bytes());
+        request.header_mut()[28..32].copy_from_slice(&0_u32.to_be_bytes());
+        let mut expected = 5_u32;
+
+        assert!(matches!(
+            super::consume_command_sequence(&request, &mut expected, u32::MAX),
+            Err(super::IscsiTcpError::InvalidStatSequence {
+                maximum: u32::MAX,
+                actual: 0,
+            })
+        ));
+        assert_eq!(expected, 5);
     }
 
     #[test]
