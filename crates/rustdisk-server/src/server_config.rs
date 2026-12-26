@@ -95,10 +95,7 @@ impl ServerConfig {
                 match &line[1..line.len() - 1] {
                     "server" => {
                         if server_fields.is_some() {
-                            return Err(ConfigError::at(
-                                line_number,
-                                "duplicate [server] section",
-                            ));
+                            return Err(ConfigError::at(line_number, "duplicate [server] section"));
                         }
                         server_fields = Some(BTreeMap::new());
                         current_section = Some(Section::Server);
@@ -130,9 +127,9 @@ impl ServerConfig {
                     "setting appears before a section header",
                 ));
             };
-            let (key, value) = line.split_once('=').ok_or_else(|| {
-                ConfigError::at(line_number, "expected key=value setting")
-            })?;
+            let (key, value) = line
+                .split_once('=')
+                .ok_or_else(|| ConfigError::at(line_number, "expected key=value setting"))?;
             let key = key.trim();
             let value = value.trim();
             if key.is_empty() || value.is_empty() {
@@ -159,10 +156,12 @@ impl ServerConfig {
             }
         }
 
-        let mut server = server_fields
-            .ok_or_else(|| ConfigError::file("missing [server] section"))?;
+        let mut server =
+            server_fields.ok_or_else(|| ConfigError::file("missing [server] section"))?;
         if client_fields.is_empty() {
-            return Err(ConfigError::file("at least one [client] section is required"));
+            return Err(ConfigError::file(
+                "at least one [client] section is required",
+            ));
         }
 
         validate_keys(
@@ -177,9 +176,9 @@ impl ServerConfig {
         }
         let port = take_optional(&mut server, "port")
             .map(|(value, line)| {
-                value.parse::<u16>().map_err(|_| {
-                    ConfigError::at(line, "port must be an integer from 0 to 65535")
-                })
+                value
+                    .parse::<u16>()
+                    .map_err(|_| ConfigError::at(line, "port must be an integer from 0 to 65535"))
             })
             .transpose()?
             .unwrap_or(3260);
@@ -225,22 +224,21 @@ impl ServerConfig {
             let base_image_path = PathBuf::from(take_required(&mut fields, "base_image")?);
             let overlay_path = PathBuf::from(take_required(&mut fields, "overlay")?);
             let journal_path = PathBuf::from(take_required(&mut fields, "journal")?);
-            let logical_block_size_bytes =
-                take_optional(&mut fields, "logical_block_size_bytes")
-                    .map(|(value, line)| {
-                        let parsed = value.parse::<u32>().map_err(|_| {
-                            ConfigError::at(line, "logical block size must be a positive integer")
-                        })?;
-                        if parsed == 0 {
-                            return Err(ConfigError::at(
-                                line,
-                                "logical block size must be greater than zero",
-                            ));
-                        }
-                        Ok(parsed)
-                    })
-                    .transpose()?
-                    .unwrap_or(512);
+            let logical_block_size_bytes = take_optional(&mut fields, "logical_block_size_bytes")
+                .map(|(value, line)| {
+                    let parsed = value.parse::<u32>().map_err(|_| {
+                        ConfigError::at(line, "logical block size must be a positive integer")
+                    })?;
+                    if parsed == 0 {
+                        return Err(ConfigError::at(
+                            line,
+                            "logical block size must be greater than zero",
+                        ));
+                    }
+                    Ok(parsed)
+                })
+                .transpose()?
+                .unwrap_or(512);
             let overlay_mode = match take_optional(&mut fields, "overlay_mode") {
                 None => OverlayMode::Persistent,
                 Some((value, line)) => match value.as_str() {
@@ -368,7 +366,10 @@ overlay_mode = disposable
         assert_eq!(config.port, 3260);
         assert_eq!(config.max_recv_data_segment_length, 65_536);
         assert_eq!(config.clients.len(), 2);
-        assert_eq!(config.clients[0].initiator_name, "iqn.2026-01.local.rustdisk:pc01");
+        assert_eq!(
+            config.clients[0].initiator_name,
+            "iqn.2026-01.local.rustdisk:pc01"
+        );
         assert_eq!(config.clients[0].overlay_mode, OverlayMode::Persistent);
         assert_eq!(config.clients[1].logical_block_size_bytes, 4096);
         assert_eq!(config.clients[1].overlay_mode, OverlayMode::Disposable);
