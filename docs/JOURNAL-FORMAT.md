@@ -33,6 +33,12 @@ CRC-32C covers header bytes 0–31 followed by the complete payload. The checksu
 - The scanner returns the byte offset through the last complete, verified record.
 - The scanner never truncates, mutates, or replays the journal.
 
+## File-backed append prototype
+
+`FileJournal` adds a single-process, mutex-serialized append API. It opens or creates a journal, scans it at startup, truncates only an incomplete final record to the last verified boundary, and syncs that repair before accepting new appends. Each append writes a complete encoded record and calls `sync_data` before returning its sequence number. A write or sync error poisons the in-memory journal instance; callers must close and reopen it to re-scan before further writes.
+
+The prototype enforces a 16 MiB maximum payload and a 256 MiB journal-file limit. The file must have one owning process: cross-process locking is not implemented. The API does not apply records to an image, does not implement commit/checkpoint/retirement, and does not claim that the backing device or storage controller honors power-loss guarantees beyond the operating system's successful sync result. The raw image remains read-only.
+
 ## Required next-stage durability contract
 
 Before writable image I/O is enabled, the file-backed journal must prove:

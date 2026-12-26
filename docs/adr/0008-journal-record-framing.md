@@ -1,6 +1,6 @@
 # ADR-0008: Versioned journal record framing
 
-- Status: Accepted for the format/scanner prototype; durability protocol remains open
+- Status: Accepted for record framing and single-process file-backed append prototype; full durability protocol remains open
 - Date: 2026-12-26
 
 ## Context
@@ -11,13 +11,9 @@ Writable image support must not acknowledge data before the required recovery in
 
 Introduce a version-1 write-record format with a fixed 36-byte little-endian header, a non-empty replacement payload, contiguous sequence numbers, and CRC-32C over the header fields (excluding the checksum field) plus payload.
 
-Implement only:
-- in-memory record encoding;
-- sequential journal scanning;
-- checksum and sequence validation;
-- explicit incomplete-tail reporting and last-valid-byte boundary.
+Implement record encoding and scanning, plus a file-backed append prototype that serializes writes within one process, calls `sync_data` before returning success, recovers sequence numbers on open, and repairs only an incomplete trailing record. Enforce bounded record/file sizes and poison the instance after uncertain write/flush failures.
 
-Do not implement journal truncation, replay, image mutation, or durability claims in this decision.
+Do not implement image replay, commit/checkpoint/retirement, cross-process locking, or image mutation in this decision. The prototype is not a complete power-loss guarantee.
 
 ## Consequences
 

@@ -16,11 +16,11 @@ End-to-end success means a supported physical client obtains PXE configuration, 
 - RustDisk's initial hardware planning and lab profiles are captured in docs/HARDWARE-SIZING.md.
 - Checked block geometry and LBA-to-byte range conversion are implemented in the shared core crate with unit tests.
 - A read-only raw-image reader uses explicit-offset reads and is covered by unit/integration tests.
-- A versioned write-ahead journal record format now has an in-memory encoder/scanner, CRC-32C validation, sequence checks, and torn-tail detection.
+- A versioned write-ahead journal format now has an encoder/scanner and a file-backed append prototype with CRC-32C validation, serialized in-process writes, sync_data barriers, sequence recovery, and incomplete-tail repair.
 - Detailed iSCSI/SCSI, Windows host I/O, physical boot PoC, dependency/license, and compatibility drafts are in docs/.
 - The workspace has no external Rust runtime dependencies; the server binary is still a scaffold.
 - GitHub Actions checks pass for Windows, Ubuntu, and documentation validation.
-- No file-backed durable journal, writable backing-image I/O, replay/commit protocol, iSCSI target, COW, dashboard, or Windows boot code exists yet.
+- The file-backed journal prototype does not yet implement cross-process locking, image replay, transaction commit/checkpoint/retirement, or platform power-loss qualification. Writable backing-image I/O, iSCSI target, COW, dashboard, and Windows boot code remain unimplemented.
 - No project-wide license has been selected.
 
 See docs/PHASE-0-READINESS.md for the current readiness gate and docs/HARDWARE-SIZING.md for provisional RustDisk lab profiles. These profiles are planning estimates, not certified requirements or capacity guarantees.
@@ -64,7 +64,7 @@ Exit: every P0 requirement has a verification method; critical unknowns have exp
 
 Create Rust workspace and module boundaries; formatting/lint/test/CI; config validation; structured logs; diagnostics; error taxonomy; Windows service install/start/stop; privilege/ACL/firewall design; graceful shutdown. Start as a modular monolith, not microservices.
 
-**Current status:** The shared core validates disk capacity, logical block size, LBA range bounds, and LBA-to-byte conversion. The image crate provides a read-only raw-image reader with checked offsets and positional reads. The server executable remains a placeholder. An initial journal record format and scanner are implemented, but they are not a durability mechanism. Next implement serialized file-backed append/flush and a replay/commit protocol with fault injection before exposing any writable-image path.
+**Current status:** The shared core validates disk capacity, logical block size, LBA range bounds, and LBA-to-byte conversion. The image crate provides a read-only raw-image reader with checked offsets and positional reads. The server executable remains a placeholder. The journal now has a file-backed append prototype: mutex-serialized in-process writes, sync_data before successful return, sequence recovery, and incomplete-tail repair. It is not yet a complete image durability mechanism: cross-process exclusion, transaction commit/checkpoint, replay idempotence, and platform fault qualification remain open. Do not expose writable-image operations yet.
 
 Exit: clean build/tests; service installs, starts, reports health, shuts down safely, and rejects invalid config.
 
@@ -160,4 +160,4 @@ Use fixed server/client hardware, firmware, OS image, NICs, switch, network, wor
 2. Audit candidate iSCSI implementations against the detailed protocol matrix and Windows build.
 3. Confirm the project license and third-party distribution model.
 4. Run the physical Windows boot PoC using the initial test profile and record a GO/CONDITIONAL GO/NO-GO report.
-5. Complete the file-backed journal append/flush and replay/commit protocol; fault-test every transaction boundary before exposing writable-image operations.
+5. Add cross-process ownership/locking, then define commit/checkpoint and idempotent image replay; fault-test every transaction boundary before exposing writable-image operations.
