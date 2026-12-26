@@ -1,6 +1,6 @@
 # RustDisk Storage Design
 
-Version 1.2 | Initial read-only raw-image component implemented; writable storage is not implemented.
+Version 1.3 | Journal-backed raw writes and an initial per-client COW prototype are implemented; production durability is not yet proven.
 
 ## Goals
 
@@ -27,9 +27,9 @@ The shared core crate provides an initial platform-independent geometry contract
 - Valid LBA ranges are converted to byte offset/length using checked multiplication.
 - Empty ranges are allowed at or before the exact end of the device.
 
-The geometry primitive does not select a fixed sector size and does not perform I/O. The rustdisk-image crate opens regular raw-image files read-only, captures their capacity at open, and performs bounded positional reads using this geometry contract. It requires an exact-size destination buffer and reports short reads as errors. Actual supported logical block sizes remain subject to initiator and hardware validation.
+The geometry primitive does not select a fixed sector size. The rustdisk-image crate opens regular raw-image files read-only, captures their capacity at open, and performs bounded positional reads using this geometry contract. It also provides a journal-backed writable raw-image primitive. Actual supported logical block sizes remain subject to initiator and hardware validation.
 
-Before any storage operation, validate range arithmetic, capacity, alignment, transfer-size limits, permissions, and image/overlay generation. The current image reader does not expose writes, flush operations, overlay support, or image mutation.
+Before any storage operation, validate range arithmetic, capacity, alignment, transfer-size limits, permissions, and image/overlay generation. The read-only base reader exposes no mutation methods. The separate JournaledRawImage API journals writes before applying them to a raw overlay image and replays committed transactions on reopen. Its current API is synchronous and byte-offset based; it is a storage primitive, not a network block target.
 
 ## Raw-image reader boundary
 
@@ -43,21 +43,23 @@ The current read-only reader is a first prototype, not a complete storage engine
 
 ## Read resolution
 
-1. Validate session and image version.
-2. Resolve client's overlay map.
-3. Read mapped overlay blocks.
-4. Read unmapped blocks from immutable base.
-5. Return zeroes for explicitly discarded blocks according to the virtual-disk contract.
-6. Consult cache only with correct image-version and overlay-generation keys.
-7. Validate metadata/data integrity where configured.
+The initial CowDisk prototype implements a basic per-client resolution path:
+
+1. Open one shared base through ReadOnlyRawImage.
+2. Open a client-specific overlay image and transaction journal under an exclusive journal lock.
+3. Reconstruct the set of modified logical blocks from validated committed journal transactions.
+4. Read modified blocks from the overlay and all other blocks from the shared base.
+5. Keep each client's overlay and journal separate.
+
+The current index is an in-memory set reconstructed at open. It is not yet a scalable persistent metadata index. The prototype supports persistent overlays and disposable overlays that are removed when the handle closes. A multi-block write is currently committed one block at a time and is not an all-or-nothing transaction.
 
 Do not fall through to a different image version after promotion.
 
 ## Write path
 
-A normal client write must be associated with exactly one overlay; allocate/write there; persist data and metadata in recoverable order; publish mapping atomically; acknowledge only after the specified durability condition; never modify the base.
+The initial CowDisk write API accepts complete logical blocks only. Each block is committed through the overlay's transaction journal before the overlay image is updated. The shared base is opened through the read-only image API and is never selected as a write destination. Each successful block write returns only after the journal commit and overlay image sync complete.
 
-Use read-only policy for base access plus restrictive filesystem ACLs and code-level write rejection.
+This first implementation does not yet provide atomic multi-block transactions, a durable mapping index, flush batching, or a complete service-level durability contract. Use restrictive filesystem ACLs and image ownership controls in addition to code-level write separation.
 
 ## Durability contract
 
