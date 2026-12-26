@@ -1,6 +1,6 @@
 # RustDisk iSCSI and SCSI Implementation Specification
 
-Version 0.3-draft | Initial loopback-only TCP iSCSI prototype with restricted login and SCSI command transport; full interoperability remains unproven.
+Version 0.4-draft | Loopback-only TCP prototype with restricted login, segmented reads, and bounded R2T/Data-Out writes; full interoperability remains unproven.
 
 ## 1. Scope and role
 
@@ -8,7 +8,7 @@ RustDisk is the iSCSI target. The physical client or boot environment is the iSC
 
 A successful single READ/WRITE demo is not proof of general-purpose iSCSI compliance. The target must correctly implement its negotiated profile, command sequencing, task/status/sense behavior, and flush semantics for every supported initiator.
 
-The current codebase includes bounded PDU framing and an incremental TCP stream decoder. A restricted two-stage login negotiation state machine is connected to a loopback-only TCP listener. The prototype supports login, SCSI Command PDUs, Data-In reads, immediate-data writes up to the negotiated first-burst limit, NOP-Out, Text Response, and Logout. It accepts AuthMethod=None only after checking that the peer address is loopback, and negotiates HeaderDigest=None/DataDigest=None, one connection, and ErrorRecoveryLevel 0. CHAP, digest verification, R2T/Data-Out, wraparound-aware CmdSN/StatSN windows, multiple outstanding commands, multi-connection sessions, and LAN exposure are not implemented. The current single-command session enforces exact next-CmdSN ordering and rejects ExpStatSN values beyond the next target StatSN. Data-In segmentation respects the initiator's negotiated MaxRecvDataSegmentLength (default 8192 bytes; accepted range 512 through 0x00ffffff). The current write path requires InitialR2T=Yes and ImmediateData=Yes, and rejects unsupported negotiation rather than accepting writes it cannot complete. This unauthenticated policy must never be exposed to a shared or untrusted LAN.
+The current codebase includes bounded PDU framing and an incremental TCP stream decoder. A restricted two-stage login negotiation state machine is connected to a loopback-only TCP listener. The prototype supports login, SCSI Command PDUs, segmented Data-In reads, immediate-data writes, solicited R2T/Data-Out writes, NOP-Out, Text Response, and Logout. It accepts AuthMethod=None only after checking that the peer address is loopback, and negotiates HeaderDigest=None/DataDigest=None, one connection, and ErrorRecoveryLevel 0. The write-transfer profile negotiates InitialR2T=Yes, ImmediateData according to the Boolean negotiation rule, FirstBurstLength, MaxBurstLength, MaxOutstandingR2T, and the directional MaxRecvDataSegmentLength values. The target permits one outstanding R2T at a time and validates active ITT/TTT, R2TSN, per-R2T DataSN, ExpStatSN, contiguous command-buffer offsets, final-segment placement, negotiated burst sizes, reserved fields, and unsupported AHS. Zero-length Data-Out PDUs are accepted with a bounded per-burst count. CHAP, digest verification, task management, full session recovery, multiple outstanding commands, multi-connection sessions, and LAN exposure are not implemented. The current single-command session enforces exact next-CmdSN ordering and uses wrap-safe sequence comparisons for ExpStatSN. Data-In segmentation respects the initiator's negotiated MaxRecvDataSegmentLength (default 8192 bytes; accepted range 512 through 0x00ffffff). This unauthenticated policy must never be exposed to a shared or untrusted LAN.
 
 Normative protocol reference: https://www.rfc-editor.org/rfc/rfc7143
 
@@ -76,7 +76,7 @@ This is a candidate baseline for a direct-access block LUN, not an assertion tha
 | READ CAPACITY (10) | Implemented | Correct last LBA and logical block length for the 32-bit command |
 | READ CAPACITY (16) | Implemented | Returns 64-bit last LBA and logical block length |
 | READ (10)/(16) | Implemented | Bounds and exact transfer length validated |
-| WRITE (10)/(16) | Implemented | Full-block overlay writes; multi-block writes are currently committed one block at a time |
+| WRITE (10)/(16) | Implemented | Full-block overlay writes; a multi-block SCSI write is committed as one recoverable journal transaction |
 | SYNCHRONIZE CACHE (10)/(16) | Implemented conservatively | Accepted because each overlay block write is journal-committed and synced before completion |
 | MODE SENSE (6)/(10) | Conservative | Report only supported pages |
 | REPORT LUNS | Not implemented | Future extension for multi-LUN support |
@@ -87,7 +87,7 @@ This is a candidate baseline for a direct-access block LUN, not an assertion tha
 | Persistent Reservation IN/OUT | Defer for single-server MVP unless required | Required before PR-based clustered ownership claims |
 | COMPARE AND WRITE | Defer unless required | Requires atomic block semantics |
 
-For unsupported commands, return a CHECK CONDITION with ILLEGAL REQUEST. The command processor returns typed sense fields, the TCP layer encodes fixed-format sense data, and REQUEST SENSE is supported. Descriptor sense is not implemented. The SCSI command layer caps a single transfer at 16 MiB; TCP Data-In is segmented to 256 KiB and immediate writes are limited to the 64 KiB first burst. R2T/Data-Out is not implemented. Never return GOOD while silently ignoring an operation that changes data or device state.
+For unsupported commands, return a CHECK CONDITION with ILLEGAL REQUEST. The command processor returns typed sense fields, the TCP layer encodes fixed-format sense data, and REQUEST SENSE is supported. Descriptor sense is not implemented. The SCSI command layer caps a single transfer at 16 MiB. TCP Data-In is segmented to the initiator's negotiated receive limit. Writes use a 64 KiB target FirstBurstLength and a 256 KiB target MaxBurstLength by default, reduced when the initiator offers lower values; only one R2T is outstanding. The receiver validates transfer tags, per-sequence DataSN, R2TSN ordering, absolute offsets, ExpStatSN, reserved fields, unsupported AHS, and final flags before handing the complete write buffer to the SCSI layer. Zero-length Data-Out PDUs are accepted with a bounded per-burst count. This is an initial interoperability profile, not a claim of full iSCSI compliance. Never return GOOD while silently ignoring an operation that changes data or device state.
 
 ## 5. Status, sense, and unit attention
 
