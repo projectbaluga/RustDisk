@@ -19,8 +19,8 @@ End-to-end success means a supported physical client obtains PXE configuration, 
 - The server CLI provides help/version, raw-image inspection/creation, strict multi-client config loading, read-only storage/config preflight, and loopback-only single/multi-client serving.
 - The client registry maps exact InitiatorName identities to isolated targets and prevents duplicate mutable paths and simultaneous sessions for one client.
 - The SCSI subset implements TEST UNIT READY, INQUIRY, REQUEST SENSE, READ CAPACITY(10/16), READ/WRITE(10/16), and SYNCHRONIZE CACHE, with a 16 MiB per-command transfer cap.
-- The iSCSI prototype has bounded BHS/AHS/data framing, fragmented/coalesced TCP decoding, restricted login negotiation, segmented Data-In, ImmediateData negotiation, and bounded solicited R2T/Data-Out writes. The write path validates ITT/TTT, R2TSN, per-R2T DataSN, ExpStatSN, contiguous buffer offsets, negotiated burst lengths, reserved fields, and unsupported AHS.
-- The unauthenticated iSCSI service remains IPv4 loopback-only. CHAP, digests, task management, full session recovery, multiple outstanding commands, and LAN-safe authorization are not implemented.
+- The iSCSI prototype has bounded BHS/AHS/data framing, fragmented/coalesced TCP decoding, segmented Data-In, ImmediateData negotiation, bounded solicited R2T/Data-Out writes, and a separate CHAP-MD5 one-way/mutual loopback login path. CHAP uses in-memory credentials and passes TCP-to-SCSI E2E tests; protected persistence and target ACL integration remain unfinished. The write path validates ITT/TTT, R2TSN, per-R2T DataSN, ExpStatSN, contiguous buffer offsets, negotiated burst lengths, reserved fields, and unsupported AHS.
+- All iSCSI listeners remain IPv4 loopback-only. The CLI multi-client path still uses unauthenticated development login; a separate CHAP test entry point has in-memory credentials but is not wired to the CLI or a protected credential provider. Digests, target ACLs, task management, full session recovery, multiple outstanding commands, and LAN authorization are not implemented.
 - The configured loopback service provisions per-initiator targets after login and is bounded to 32 concurrent sessions. Config preflight validates base images, overlay capacities, journal paths, and disposable-overlay state.
 - CI has passed on Windows and Ubuntu for formatting, workspace tests, and Clippy; documentation link/whitespace checks also pass for the verified commits.
 - DHCP/ProxyDHCP, TFTP/iPXE orchestration, management API/dashboard, Windows service installation, journal checkpoint/retirement, exhaustive fault injection, performance qualification, and physical Windows remote-boot proof remain outstanding.
@@ -165,7 +165,7 @@ Use fixed server/client hardware, firmware, OS image, NICs, switch, network, wor
 
 ## Immediate order
 
-1. Close the iSCSI authentication and authorization gate: design protected CHAP credential storage, implement initiator/target ACL enforcement, and keep unauthenticated service loopback-only until the full gate passes.
+1. Finish the iSCSI security gate: integrate the CHAP loopback login state machine with a protected Windows credential provider, add initiator/target ACL enforcement and negative access-control tests, and keep all service modes loopback-only until the full gate passes.
 2. Implement and test negotiated header/data digest handling (CRC-32C), then add bounded task/session lifecycle, timeout, abort, and reconnect behavior.
 3. Build DHCP/ProxyDHCP, TFTP, and per-client iPXE configuration on an isolated lab interface; do not start DHCP on all interfaces by default.
 4. Run the physical Windows boot PoC against exact firmware, Windows build, and NIC combinations; record a GO/CONDITIONAL GO/NO-GO report. An iPXE SAN login alone is insufficient.
