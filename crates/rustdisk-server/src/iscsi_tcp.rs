@@ -634,7 +634,11 @@ mod tests {
         multi_segment_cdb[8] = 8;
         multi_segment_read.header_mut()[32..48].copy_from_slice(&multi_segment_cdb);
         client
-            .write_all(&multi_segment_read.encode().expect("encode multi-segment read"))
+            .write_all(
+                &multi_segment_read
+                    .encode()
+                    .expect("encode multi-segment read"),
+            )
             .expect("send multi-segment read");
         let segments = read_pdus(&mut client, 8);
         for (data_sn, segment) in segments.iter().enumerate() {
