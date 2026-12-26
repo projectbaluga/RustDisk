@@ -62,6 +62,16 @@ impl std::error::Error for ChapError {}
 pub struct ChapSecret([u8; CHAP_SECRET_BYTES]);
 
 impl ChapSecret {
+    /// Generates a fresh 128-bit secret from the operating-system CSPRNG.
+    pub fn generate() -> Result<Self, ChapError> {
+        let mut bytes = [0_u8; CHAP_SECRET_BYTES];
+        if getrandom::fill(&mut bytes).is_err() {
+            bytes.zeroize();
+            return Err(ChapError::EntropyUnavailable);
+        }
+        Ok(Self(bytes))
+    }
+
     /// Creates a secret from exactly 16 externally generated random bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChapError> {
         let secret = bytes
