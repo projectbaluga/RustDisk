@@ -1007,8 +1007,12 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after Unix epoch")
+            .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "rustdisk-transaction-journal-{}-{id}.log",
+            "rustdisk-transaction-journal-{}-{timestamp}-{id}.log",
             std::process::id()
         ));
         let writes = vec![
@@ -1028,6 +1032,7 @@ mod tests {
                 .append_transaction(1001, &writes)
                 .expect("commit transaction");
             drop(journal);
+            drop(recovered);
         }
         {
             let (journal, recovered) = FileTransactionJournal::open(&path).expect("reopen journal");
@@ -1039,6 +1044,7 @@ mod tests {
                 Err(super::TransactionError::DuplicateTransactionId(1001))
             ));
             drop(journal);
+            drop(recovered);
         }
         std::fs::remove_file(path).expect("remove journal");
     }
