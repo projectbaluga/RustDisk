@@ -100,7 +100,9 @@ impl LoginSession {
         if policy.target_name.is_empty() {
             return Err(LoginError::MissingKey("TargetName"));
         }
-        if policy.max_recv_data_segment_length == 0 {
+        if policy.max_recv_data_segment_length == 0
+            || policy.max_recv_data_segment_length > 0x00FF_FFFF
+        {
             return Err(LoginError::InvalidParameter("MaxRecvDataSegmentLength"));
         }
         Ok(Self {
@@ -150,6 +152,13 @@ impl LoginSession {
             return Err(LoginError::InvalidTransition);
         }
 
+        let cmd_sn = u32::from_be_bytes(
+            request.header()[24..28]
+                .try_into()
+                .map_err(|_| LoginError::SequenceOverflow)?,
+        );
+        let next_cmd_sn = cmd_sn.checked_add(1).ok_or(LoginError::SequenceOverflow)?;
+
         let parameters = parse_text_segment(request.data_segment())?;
         let response_parameters = match self.stage {
             LoginStage::Security => self.negotiate_security(&parameters, request)?,
@@ -163,13 +172,6 @@ impl LoginSession {
                 self.tsih = 1;
             }
         }
-
-        let cmd_sn = u32::from_be_bytes(
-            request.header()[24..28]
-                .try_into()
-                .map_err(|_| LoginError::SequenceOverflow)?,
-        );
-        let next_cmd_sn = cmd_sn.checked_add(1).ok_or(LoginError::SequenceOverflow)?;
         let mut response = IscsiPdu::new(0x23); // Login Response.
         let response_stage = if transit { next_stage } else { current_stage };
         response.header_mut()[1] = (u8::from(transit) << 7) | (current_stage << 2) | response_stage;
