@@ -115,7 +115,7 @@ fn parse_block_size(value: Option<String>) -> Result<u32, String> {
 }
 
 fn create_image(path: &std::path::Path, size_bytes: u64) -> Result<(), String> {
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
