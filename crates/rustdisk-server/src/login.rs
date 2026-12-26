@@ -286,8 +286,13 @@ impl LoginSession {
         // ImmediateData uses the Boolean AND rule; RustDisk supports Yes.
         let immediate_data = boolean_parameter(parameters, "ImmediateData", true)?;
 
-        let initiator_max_recv =
-            numeric_parameter(parameters, "MaxRecvDataSegmentLength", 8192, 512, 0x00FF_FFFF)?;
+        let initiator_max_recv = numeric_parameter(
+            parameters,
+            "MaxRecvDataSegmentLength",
+            8192,
+            512,
+            0x00FF_FFFF,
+        )?;
         let first_burst_length = numeric_parameter(
             parameters,
             "FirstBurstLength",
@@ -573,7 +578,8 @@ mod tests {
         session
             .handle_login_request(&request(0, 1, true, &security))
             .expect("security stage");
-        let operational = "HeaderDigest=None\0DataDigest=None\0InitialR2T=Maybe\0ImmediateData=Yes\0";
+        let operational =
+            "HeaderDigest=None\0DataDigest=None\0InitialR2T=Maybe\0ImmediateData=Yes\0";
         assert_eq!(
             session.handle_login_request(&request(1, 3, true, operational)),
             Err(LoginError::InvalidParameter("InitialR2T"))
