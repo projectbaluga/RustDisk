@@ -1,6 +1,6 @@
 # RustDisk Phase 0 Readiness and Open Decisions
 
-Version 0.4 | Snapshot: 2026-12-26
+Version 0.5 | Snapshot: 2026-12-26
 
 ## 1. Purpose
 
@@ -15,8 +15,9 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 | High-level system boundaries | Architecture | Draft committed |
 | Storage model | COW/storage design | Draft committed |
 | Core storage primitive | Checked geometry and LBA range conversion | Implemented; Windows and Ubuntu CI passed |
-| Image access | Read-only raw-image reader | Implemented; Windows and Ubuntu CI passed |
-| iSCSI/SCSI | Protocol specification | Draft committed |
+| Image access and durability | Positional raw-image reader, journaled writes, committed transaction replay, cross-process journal lock | Implemented prototype; Windows and Ubuntu CI passed |
+| Per-client storage | Persistent/disposable COW overlays and one-transaction multi-block writes | Implemented prototype; recovery and isolation tests pass in CI |
+| iSCSI/SCSI | Protocol specification and initial loopback implementation | Initial SCSI subset, segmented reads, negotiated R2T/Data-Out writes; full interoperability unproven |
 | Windows host I/O | Windows I/O design | Draft committed |
 | Boot feasibility | Physical Windows boot PoC plan | Draft committed |
 | Dependency risk | Dependency/license audit | Initial candidate review |
@@ -24,33 +25,35 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 | Hardware planning | RustDisk hardware sizing | Initial lab profiles drafted |
 | Quality assurance | Test strategy | Draft committed |
 | Architecture governance | ADRs | Initial decisions committed |
-| Build foundation | Minimal Cargo workspace | Created |
+| Build foundation | Cargo workspace, server CLI, config parser, read-only storage/config preflight | Implemented; Windows and Ubuntu CI passed |
 | Rust CI | Windows and Ubuntu checks | Passed |
 | Documentation CI | Whitespace and relative-link checks | Passed |
 
 ## 3. Current truth
 
-- The shared core crate now validates non-zero disk capacity, logical block size, capacity alignment, LBA addition, range bounds, and LBA-to-byte conversion.
-- The rustdisk-image crate provides bounded read-only raw-image reads using explicit offsets; it does not expose writes, flush operations, overlays, or a network block service.
-- The server executable remains a placeholder.
-- There are no third-party Rust runtime dependencies in the workspace.
-- No DHCP, ProxyDHCP, TFTP, iPXE control, iSCSI target, writable SCSI block service, COW overlay, write-back journal, dashboard, or Windows service is implemented.
-- No physical Windows 11 network boot has been demonstrated.
-- No storage durability guarantee has been empirically validated.
-- No end-to-end performance benchmark has been run.
-- The Rust project license is not selected.
-- Candidate dependency licenses and Windows support remain under review.
-- CI validates only code and tests in the early scaffold, not network boot or storage behavior.
+- The shared core validates disk capacity, logical block size, alignment, LBA arithmetic, range bounds, and byte offsets.
+- The image crate has bounded positional raw-image reads, journal-backed writes, CRC-32C transaction records, full prevalidation before replay, per-transaction sync barriers, exclusive cross-process journal ownership, and recovery of committed writes.
+- The COW layer provides immutable base fallback, per-client overlays, persistent/disposable modes, atomic multi-block transactions, cross-client isolation, and poison-on-uncertain-write behavior until reopen/recovery.
+- The server executable is no longer a scaffold: it includes image inspection/creation, serve-loopback, serve-loopback-config, strict client/config parsing, and read-only validate-config preflight.
+- The SCSI target supports TEST UNIT READY, INQUIRY, REQUEST SENSE, READ CAPACITY(10/16), READ/WRITE(10/16), and SYNCHRONIZE CACHE(10/16), with a 16 MiB command transfer limit.
+- The loopback-only iSCSI service supports restricted login, segmented Data-In, immediate data, and solicited R2T/Data-Out writes with negotiated burst limits and checks for ITT, TTT, R2TSN, DataSN, ExpStatSN, offsets, reserved fields, and AHS. It accepts bounded zero-length Data-Out PDUs.
+- Unauthenticated AuthMethod=None is still restricted to IPv4 loopback. CHAP, digest handling, task management, full session recovery, LAN-ready target ACL, and multi-connection/multiple-outstanding-command support are not implemented.
+- The configured service routes InitiatorName values to separate persistent/disposable COW targets and allows up to 32 concurrent loopback sessions. This is a software limit, not a capacity or performance claim.
+- DHCP/ProxyDHCP, TFTP/iPXE orchestration, the Windows service lifecycle, management API/dashboard, journal checkpoint/retirement, comprehensive storage fault injection, and production Windows host I/O qualification remain unimplemented or incomplete.
+- No physical Windows 11 remote-disk boot has been demonstrated. Firmware/iBFT/SAN handoff, Windows continuation, and NIC driver compatibility remain critical unknowns.
+- No end-to-end performance benchmark or production power-loss qualification has been completed.
+- The RustDisk project license is not selected; third-party and boot-artifact distribution review remains open.
+- GitHub CI validates only the checked-in code and automated test profile. It does not prove physical boot, general iSCSI interoperability, LAN security, or production durability.
 
 ## 4. Critical decisions still open
 
 | Decision | Current position | Evidence required |
 |---|---|---|
 | Windows 11 network boot path | iPXE SAN/iBFT is an experiment, not a guarantee | Physical end-to-end boot on selected Windows build/NIC |
-| iSCSI target implementation | No library approved | Protocol matrix, Windows CI, license/security audit |
+| iSCSI target profile | RustDisk loopback prototype implemented; full interoperability is unproven | CHAP/ACL, digest, task/session recovery, userspace initiator and physical Windows tests |
 | SCSI command profile | Candidate baseline documented | Capture actual commands from initiators/boot tests |
 | Windows host I/O mode | No mode selected | Buffered/overlapped/unbuffered benchmark and recovery tests |
-| Overlay file format | Not finalized | Transaction model, crash injection, recovery proof |
+| Overlay/journal durability | Transaction journal and COW recovery implemented as a prototype | Journal checkpoint/retirement, exhaustive crash injection, Windows host flush/power-loss proof |
 | Sector size/mapping granularity | Not finalized | Client compatibility and storage benchmarks |
 | Project license | Not selected | Owner decision and distribution model review |
 | First supported hardware matrix | Not supplied/recorded | Physical server/client inventory and repeated tests |
@@ -74,23 +77,25 @@ Track whether RustDisk is ready to move from planning into subsystem implementat
 - [x] Rust CI passes on Windows and Ubuntu (formatting, tests, Clippy).
 - [x] Documentation CI passes (whitespace and relative-link checks).
 - [ ] Project license approved and added.
-- [ ] Candidate iSCSI implementation passes a real Windows build and protocol review.
+- [ ] The initial RustDisk iSCSI target profile passes an independent initiator interoperability test, including authentication, digests, and recovery.
 - [ ] First physical server/client/NIC inventory recorded against the RustDisk test profile.
 - [ ] Physical Windows boot PoC produces a GO, CONDITIONAL GO, or NO-GO report.
 
-Phase 0 is **partially complete**, not closed. Do not proceed to broad production implementation while the final four gates remain unresolved.
+Phase 0 is **partially complete**, not closed. Continue risk-managed subsystem prototypes, but do not make production-readiness or Windows network-boot claims until the remaining feasibility, licensing, hardware, and physical-boot gates are closed.
 
 ## 6. CI evidence
 
-- Rust checks: https://github.com/projectbaluga/RustDisk/actions/runs/51888260414
-- Documentation checks: https://github.com/projectbaluga/RustDisk/actions/runs/51888260411
+- Rust checks: https://github.com/projectbaluga/RustDisk/actions/runs/51912169156
+- Documentation checks: https://github.com/projectbaluga/RustDisk/actions/runs/51912169141
 
-These successful runs validate the documented scaffold and current checked core primitives after the respective workflow commits. They do not validate iSCSI, PXE, Windows boot, COW, write-back durability, or production suitability.
+These passing runs include formatting, workspace tests, and Clippy on Windows and Ubuntu, plus documentation whitespace/link validation. They validate the automated prototype test suite only; they do not validate physical Windows boot, general iSCSI interoperability, LAN deployment, or production power-loss durability.
 
 ## 7. Immediate next actions
 
-1. Use docs/HARDWARE-SIZING.md as the initial server, client, storage, and network planning reference; record measured deviations.
-2. Audit candidate iSCSI implementations for exact license, Windows build, protocol coverage, and maintenance.
-3. Decide the RustDisk project license before accepting outside contributions or distributing binaries.
-4. Run the physical boot experiment with a disposable target using the selected RustDisk test profile.
-5. Define and fault-test the writable-image transaction and flush contract before implementing any write path.
+1. Finish the iSCSI security gate: protected CHAP secret handling, initiator/target authorization, and negative access-control tests; keep unauthenticated service loopback-only.
+2. Implement and verify negotiated header/data CRC-32C digests, then add bounded session timeouts, task management, and reconnect/recovery behavior.
+3. Build DHCP/ProxyDHCP, TFTP, and per-client iPXE profiles on an isolated interface without disrupting an existing DHCP service.
+4. Validate the target with an independent iSCSI initiator, then run the physical Windows 11 boot PoC against named firmware, Windows build, and NIC combinations.
+5. Complete journal checkpoint/retirement, crash/fault injection, and Windows host flush/power-loss qualification.
+6. Implement Windows service lifecycle, local management API, and dashboard after the network and privilege boundaries are defined.
+7. Approve the RustDisk license and third-party artifact distribution model before packaging binaries.
