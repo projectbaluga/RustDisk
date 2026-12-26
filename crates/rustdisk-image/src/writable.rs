@@ -5,7 +5,8 @@
 //! again replays the journal before accepting new writes.
 
 use crate::transaction::{
-    FileTransactionJournal, TransactionError, TransactionWrite, replay_committed_transactions,
+    CommittedTransaction, FileTransactionJournal, TransactionError, TransactionWrite,
+    replay_committed_transactions,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -23,6 +24,7 @@ pub struct JournaledRawImage {
     image_path: PathBuf,
     capacity_bytes: u64,
     journal: FileTransactionJournal,
+    recovered_transactions: Vec<CommittedTransaction>,
     operation: Mutex<()>,
     poisoned: Mutex<bool>,
 }
@@ -42,7 +44,11 @@ impl JournaledRawImage {
             )));
         }
 
-        let journal = FileTransactionJournal::open_with_image_recovery(journal_path, &image_path)?;
+        let (journal, recovered_transactions) =
+            FileTransactionJournal::open_with_image_recovery_and_transactions(
+                journal_path,
+                &image_path,
+            )?;
         let recovered_metadata = std::fs::metadata(&image_path).map_err(image_io_error)?;
         if !recovered_metadata.is_file() || recovered_metadata.len() != metadata.len() {
             return Err(image_io_error(std::io::Error::new(
@@ -55,6 +61,7 @@ impl JournaledRawImage {
             image_path,
             capacity_bytes: metadata.len(),
             journal,
+            recovered_transactions,
             operation: Mutex::new(()),
             poisoned: Mutex::new(false),
         })
@@ -64,6 +71,15 @@ impl JournaledRawImage {
     #[must_use]
     pub const fn capacity_bytes(&self) -> u64 {
         self.capacity_bytes
+    }
+
+    /// Returns the committed transactions replayed when this handle was opened.
+    ///
+    /// This is an initial recovery snapshot; writes made through this handle
+    /// after opening are not appended to this slice.
+    #[must_use]
+    pub fn recovered_transactions(&self) -> &[CommittedTransaction] {
+        &self.recovered_transactions
     }
 
     /// Reads an exact byte range from the writable image.
