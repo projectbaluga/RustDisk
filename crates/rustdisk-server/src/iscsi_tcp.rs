@@ -44,6 +44,19 @@ impl LoopbackIscsiListener {
         serve_connection(stream, target, policy)
     }
 
+    /// Accepts one client and opens the overlay configured for its InitiatorName.
+    pub fn serve_next_with_registry(
+        &self,
+        policy: LoginPolicy,
+        registry: &crate::clients::ClientTargetRegistry,
+    ) -> Result<(), IscsiTcpError> {
+        self.serve_next_with_target_factory(policy, |initiator_name| {
+            registry.open_target(initiator_name).map_err(|error| {
+                IscsiTcpError::TargetInitialization(error.to_string())
+            })
+        })
+    }
+
     /// Accepts one client and provisions its target after the initiator identity
     /// has completed login negotiation.
     pub fn serve_next_with_target_factory<F>(
