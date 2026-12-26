@@ -4,7 +4,7 @@ Version 1 | 2026-12-26
 
 ## Purpose and current implementation boundary
 
-This protocol separates a complete transaction from a sequence of individually valid write records. A transaction is eligible for replay only after its commit marker and write summary validate. The implementation in `rustdisk-image::transaction` currently provides deterministic encoding and scanning only. It does not append records to disk, apply image writes, or provide a durability guarantee.
+This protocol separates a complete transaction from a sequence of individually valid write records. A transaction is eligible for replay only after its commit marker and write summary validate. The implementation in `rustdisk-image::transaction` provides deterministic encoding and scanning plus a file-backed transaction append path. The writer syncs Begin and Write frames before appending and syncing Commit. It returns committed transactions during open for a separate recovery layer; it does not apply image writes, checkpoint applied generations, or provide a guarantee against every hardware power-loss scenario.
 
 ## Record framing
 
@@ -34,15 +34,15 @@ The transaction digest is CRC-32C over the concatenation of each write's byte of
 
 Transactions cannot interleave. Global record sequence numbers are contiguous across all transaction records. Transaction identifiers must be nonzero. A fully framed transaction without a commit marker remains pending and is not eligible for replay. The scanner reports the byte offset of that transaction's Begin record so recovery can discard the entire uncommitted transaction before accepting later appends. This is distinct from the valid-byte boundary: the latter includes fully framed records belonging to the pending transaction. A partial final record is reported as an incomplete tail. Corruption in any complete record is an error and must not be silently truncated.
 
+## File-backed writer behavior
+
+`FileTransactionJournal::open` validates the journal and returns previously committed transactions in sequence order. A pending transaction is truncated from its Begin record, including any incomplete final frame. Complete-record corruption is rejected. `append_transaction` serializes in-process callers and performs two data barriers: one after Begin plus all Write frames, and one after Commit. A failed I/O or sync operation poisons that handle. If the Commit sync fails, the outcome is uncertain; close and reopen to determine whether the commit marker survived. The journal path still requires exclusive ownership by the application: this implementation does not yet provide cross-process locking.
+
 ## Recovery contract to implement next
 
 The eventual file-backed writer must preserve this ordering:
 
-1. Append Begin and all Write records.
-2. Flush the journal through the platform durability barrier.
-3. Append Commit and flush again.
-4. Only after a validated durable Commit may the caller be told the transaction is committed.
-5. Replay committed transactions in global sequence order, using idempotent image-write semantics.
-6. Do not retire journal records until image application and the checkpoint that records the applied generation are durably ordered.
+1. Replay committed transactions returned by open in global sequence order, using idempotent image-write semantics.
+2. Do not retire journal records until image application and the checkpoint that records the applied generation are durably ordered.
 
-This document does not claim that a successful operating-system sync guarantees survival of every hardware or controller failure. That requires platform-specific testing. Image mutation remains disabled until replay, checkpointing, exclusive ownership, and fault-injection tests are implemented.
+This document does not claim that a successful operating-system sync guarantees survival of every hardware or controller failure. That requires platform-specific testing. Image mutation remains disabled until replay, checkpointing, cross-process exclusive ownership, and fault-injection tests are implemented.

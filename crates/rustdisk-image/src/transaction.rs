@@ -3,8 +3,12 @@
 //! This module defines the transaction protocol layer. It does not perform
 //! file I/O, replay image writes, or claim power-loss durability.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::Mutex;
 
 const MAGIC: &[u8; 8] = b"RUSTTXN1";
 const VERSION: u16 = 1;
@@ -92,6 +96,7 @@ pub struct TransactionScan {
     /// incomplete final record, before appending new transactions.
     pub pending_start_bytes: Option<usize>,
     pub valid_bytes: usize,
+    pub last_sequence: u64,
     pub incomplete_tail: bool,
 }
 
@@ -111,6 +116,10 @@ pub enum TransactionError {
     MissingTransaction,
     TransactionIdMismatch,
     CommitSummaryMismatch,
+    DuplicateTransactionId(u128),
+    Poisoned,
+    JournalTooLargeAfterAppend,
+    Io { kind: std::io::ErrorKind, message: String },
     LengthOverflow,
 }
 
@@ -139,6 +148,7 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
     let mut pending: Option<(u128, Vec<TransactionWrite>, Vec<u8>)> = None;
     let mut pending_start_bytes = None;
     let mut incomplete_tail = false;
+    let mut transaction_ids = HashSet::new();
 
     while cursor < bytes.len() {
         let remaining = bytes.len() - cursor;
@@ -192,6 +202,9 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
             TransactionRecordKind::Begin => {
                 if !payload.is_empty() || byte_offset != 0 || pending.is_some() {
                     return Err(TransactionError::NestedTransaction);
+                }
+                if !transaction_ids.insert(transaction_id) {
+                    return Err(TransactionError::DuplicateTransactionId(transaction_id));
                 }
                 pending = Some((transaction_id, Vec::new(), Vec::new()));
                 pending_start_bytes = Some(cursor);
@@ -252,8 +265,219 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
         pending_transaction_id: pending.map(|(id, _, _)| id),
         pending_start_bytes,
         valid_bytes: cursor,
+        last_sequence: expected_sequence - 1,
         incomplete_tail,
     })
+}
+
+
+/// File-backed transaction journal.
+///
+/// The writer serializes callers within this process. It does not acquire an
+/// operating-system cross-process lock; callers must provide exclusive
+/// ownership of the journal path. A failed write or sync poisons this handle.
+/// Reopen it to determine whether the last transaction committed.
+pub struct FileTransactionJournal {
+    state: Mutex<FileTransactionJournalState>,
+}
+
+struct FileTransactionJournalState {
+    file: std::fs::File,
+    next_sequence: u64,
+    transaction_ids: HashSet<u128>,
+    poisoned: bool,
+}
+
+impl FileTransactionJournal {
+    /// Opens a journal, validates it, and removes any uncommitted final
+    /// transaction before returning the committed transactions for recovery.
+    ///
+    /// Complete-record corruption is rejected. A torn final record outside a
+    /// transaction is truncated to the last valid boundary. If a transaction
+    /// is pending, the entire transaction is truncated from its Begin record.
+    pub fn open(
+        path: impl AsRef<Path>,
+    ) -> Result<(Self, Vec<CommittedTransaction>), TransactionError> {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(transaction_io_error)?;
+        let length = file.metadata().map_err(transaction_io_error)?.len();
+        let length = usize::try_from(length).map_err(|_| TransactionError::JournalTooLarge)?;
+        if length > MAX_JOURNAL_BYTES {
+            return Err(TransactionError::JournalTooLarge);
+        }
+
+        let mut bytes = Vec::with_capacity(length);
+        file.read_to_end(&mut bytes).map_err(transaction_io_error)?;
+        let scan = scan_transactions(&bytes)?;
+
+        let truncate_to = scan.pending_start_bytes.unwrap_or_else(|| {
+            if scan.incomplete_tail {
+                scan.valid_bytes
+            } else {
+                scan.valid_bytes
+            }
+        });
+        if scan.pending_start_bytes.is_some() || scan.incomplete_tail {
+            file.set_len(truncate_to as u64).map_err(transaction_io_error)?;
+            file.sync_data().map_err(transaction_io_error)?;
+        }
+
+        let next_sequence = scan
+            .last_sequence
+            .checked_add(1)
+            .ok_or(TransactionError::LengthOverflow)?;
+        let transaction_ids = scan
+            .committed
+            .iter()
+            .map(|transaction| transaction.transaction_id)
+            .collect();
+
+        file.seek(SeekFrom::End(0)).map_err(transaction_io_error)?;
+        Ok((
+            Self {
+                state: Mutex::new(FileTransactionJournalState {
+                    file,
+                    next_sequence,
+                    transaction_ids,
+                    poisoned: false,
+                }),
+            },
+            scan.committed,
+        ))
+    }
+
+    /// Appends a complete transaction using separate data and commit barriers.
+    ///
+    /// Begin and Write frames are written and synced first. The Commit frame is
+    /// then written and synced. Success is reported only after the second sync
+    /// returns successfully. A sync error leaves the commit outcome uncertain;
+    /// the poisoned handle must be closed and reopened to inspect the journal.
+    pub fn append_transaction(
+        &self,
+        transaction_id: u128,
+        writes: &[TransactionWrite],
+    ) -> Result<(), TransactionError> {
+        if transaction_id == 0 {
+            return Err(TransactionError::ZeroTransactionId);
+        }
+        if writes.is_empty() {
+            return Err(TransactionError::InvalidRecordShape);
+        }
+
+        let mut digest_input = Vec::new();
+        let mut encoded_writes = Vec::with_capacity(writes.len());
+        for write in writes {
+            if write.payload.is_empty() {
+                return Err(TransactionError::InvalidRecordShape);
+            }
+            if write.payload.len() > MAX_PAYLOAD_BYTES {
+                return Err(TransactionError::PayloadTooLarge);
+            }
+            let payload_length = u32::try_from(write.payload.len())
+                .map_err(|_| TransactionError::PayloadTooLarge)?;
+            digest_input.extend_from_slice(&write.byte_offset.to_le_bytes());
+            digest_input.extend_from_slice(&payload_length.to_le_bytes());
+            digest_input.extend_from_slice(&write.payload);
+            encoded_writes.push(write);
+        }
+        let write_count =
+            u32::try_from(writes.len()).map_err(|_| TransactionError::LengthOverflow)?;
+
+        let mut state = self.state.lock().map_err(|_| TransactionError::Poisoned)?;
+        if state.poisoned {
+            return Err(TransactionError::Poisoned);
+        }
+        if state.transaction_ids.contains(&transaction_id) {
+            return Err(TransactionError::DuplicateTransactionId(transaction_id));
+        }
+
+        let begin_sequence = state.next_sequence;
+        let after_writes = begin_sequence
+            .checked_add(1)
+            .and_then(|value| value.checked_add(u64::try_from(writes.len()).ok()?))
+            .ok_or(TransactionError::LengthOverflow)?;
+        let commit_sequence = after_writes;
+        let following_sequence = commit_sequence
+            .checked_add(1)
+            .ok_or(TransactionError::LengthOverflow)?;
+
+        let begin = TransactionRecord {
+            sequence: begin_sequence,
+            transaction_id,
+            kind: TransactionRecordKind::Begin,
+            byte_offset: 0,
+            payload: Vec::new(),
+        };
+        let mut data_frames = begin.encode()?;
+        for (index, write) in writes.iter().enumerate() {
+            let sequence = begin_sequence
+                .checked_add(1)
+                .and_then(|value| value.checked_add(u64::try_from(index).ok()?))
+                .ok_or(TransactionError::LengthOverflow)?;
+            let record = TransactionRecord {
+                sequence,
+                transaction_id,
+                kind: TransactionRecordKind::Write,
+                byte_offset: write.byte_offset,
+                payload: write.payload.clone(),
+            };
+            data_frames.extend_from_slice(&record.encode()?);
+        }
+
+        let mut commit_payload = Vec::with_capacity(COMMIT_PAYLOAD_LENGTH);
+        commit_payload.extend_from_slice(&write_count.to_le_bytes());
+        commit_payload.extend_from_slice(&crc32c(&digest_input).to_le_bytes());
+        let commit = TransactionRecord {
+            sequence: commit_sequence,
+            transaction_id,
+            kind: TransactionRecordKind::Commit,
+            byte_offset: 0,
+            payload: commit_payload,
+        };
+        let commit_frame = commit.encode()?;
+
+        let current_length = state.file.metadata().map_err(transaction_io_error)?.len();
+        let appended_length = u64::try_from(data_frames.len())
+            .ok()
+            .and_then(|value| value.checked_add(u64::try_from(commit_frame.len()).ok()?))
+            .ok_or(TransactionError::LengthOverflow)?;
+        let new_length = current_length
+            .checked_add(appended_length)
+            .ok_or(TransactionError::LengthOverflow)?;
+        if new_length > MAX_JOURNAL_BYTES as u64 {
+            return Err(TransactionError::JournalTooLargeAfterAppend);
+        }
+
+        let result = (|| {
+            state.file.seek(SeekFrom::End(0)).map_err(transaction_io_error)?;
+            state.file.write_all(&data_frames).map_err(transaction_io_error)?;
+            state.file.sync_data().map_err(transaction_io_error)?;
+            state.file.write_all(&commit_frame).map_err(transaction_io_error)?;
+            state.file.sync_data().map_err(transaction_io_error)?;
+            Ok::<(), TransactionError>(())
+        })();
+
+        if let Err(error) = result {
+            state.poisoned = true;
+            return Err(error);
+        }
+
+        state.next_sequence = following_sequence;
+        state.transaction_ids.insert(transaction_id);
+        Ok(())
+    }
+}
+
+fn transaction_io_error(error: std::io::Error) -> TransactionError {
+    TransactionError::Io {
+        kind: error.kind(),
+        message: error.to_string(),
+    }
 }
 
 fn validate_record(record: &TransactionRecord) -> Result<(), TransactionError> {
@@ -404,4 +628,73 @@ mod tests {
         assert_eq!(scan.pending_start_bytes, Some(0));
         assert!(scan.incomplete_tail);
     }
+
+    #[test]
+    fn file_transaction_journal_commits_and_recovers_transactions() {
+        use super::{FileTransactionJournal, TransactionWrite};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rustdisk-transaction-journal-{}-{id}.log",
+            std::process::id()
+        ));
+        let writes = vec![
+            TransactionWrite { byte_offset: 4096, payload: b"first".to_vec() },
+            TransactionWrite { byte_offset: 8192, payload: b"second".to_vec() },
+        ];
+        {
+            let (journal, recovered) = FileTransactionJournal::open(&path).expect("open journal");
+            assert!(recovered.is_empty());
+            journal.append_transaction(1001, &writes).expect("commit transaction");
+        }
+        {
+            let (journal, recovered) = FileTransactionJournal::open(&path).expect("reopen journal");
+            assert_eq!(recovered.len(), 1);
+            assert_eq!(recovered[0].transaction_id, 1001);
+            assert_eq!(recovered[0].writes, writes);
+            assert!(matches!(
+                journal.append_transaction(1001, &recovered[0].writes),
+                Err(super::TransactionError::DuplicateTransactionId(1001))
+            ));
+        }
+        std::fs::remove_file(path).expect("remove journal");
+    }
+
+    #[test]
+    fn file_transaction_journal_discards_entire_pending_transaction_on_open() {
+        use super::{FileTransactionJournal, TransactionWrite};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rustdisk-transaction-pending-{}-{id}.log",
+            std::process::id()
+        ));
+        let committed = committed_bytes();
+        let begin = record(4, TransactionRecordKind::Begin, Vec::new())
+            .encode().expect("encode begin");
+        let pending_write = TransactionRecord {
+            sequence: 5,
+            transaction_id: 77,
+            kind: TransactionRecordKind::Write,
+            byte_offset: 12288,
+            payload: b"uncommitted".to_vec(),
+        }.encode().expect("encode pending write");
+        let mut bytes = committed;
+        bytes.extend_from_slice(&begin);
+        bytes.extend_from_slice(&pending_write);
+        std::fs::write(&path, &bytes).expect("write pending journal");
+        {
+            let (_journal, recovered) = FileTransactionJournal::open(&path).expect("recover journal");
+            assert_eq!(recovered.len(), 1);
+            assert_eq!(recovered[0].transaction_id, 42);
+        }
+        let recovered_bytes = std::fs::read(&path).expect("read recovered journal");
+        let scan = scan_transactions(&recovered_bytes).expect("scan recovered journal");
+        assert_eq!(scan.last_sequence, 3);
+        assert_eq!(scan.pending_transaction_id, None);
+        std::fs::remove_file(path).expect("remove journal");
+    }
+
 }
