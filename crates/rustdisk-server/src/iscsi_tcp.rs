@@ -559,8 +559,8 @@ fn handle_scsi_command(
     let mut offset = 0_usize;
     let mut data_sn = 0_u32;
     while offset < data.len() {
-        let end = (offset + login.initiator_max_recv_data_segment_length() as usize)
-            .min(data.len());
+        let end =
+            (offset + login.initiator_max_recv_data_segment_length() as usize).min(data.len());
         let final_segment = end == data.len();
         let mut pdu = IscsiPdu::new(0x25); // Data-In.
         pdu.header_mut()[1] = if final_segment {
@@ -1132,9 +1132,8 @@ mod tests {
                 data_out.header_mut()[20..24].copy_from_slice(&transfer_tag.to_be_bytes());
                 data_out.header_mut()[28..32].copy_from_slice(&1_u32.to_be_bytes());
                 data_out.header_mut()[36..40].copy_from_slice(&data_sn.to_be_bytes());
-                data_out.header_mut()[40..44].copy_from_slice(
-                    &(buffer_offset + sent as u32).to_be_bytes(),
-                );
+                data_out.header_mut()[40..44]
+                    .copy_from_slice(&(buffer_offset + sent as u32).to_be_bytes());
                 data_out.set_data_segment(vec![0xB7; segment_length]);
                 client
                     .write_all(&data_out.encode().expect("encode Data-Out"))
@@ -1206,7 +1205,7 @@ mod tests {
             .expect("serve connection");
     }
 
-        #[test]
+    #[test]
     fn loopback_server_completes_login_and_scsi_inquiry() {
         let files = Files::new();
         let listener = LoopbackIscsiListener::bind(0).expect("bind loopback listener");
