@@ -9,7 +9,7 @@ use std::fmt;
 
 use zeroize::Zeroize;
 
-use crate::chap::{CHAP_SECRET_BYTES, ChapAuthConfig, ChapCredentialStore, ChapError, ChapSecret};
+use crate::chap::{CHAP_SECRET_BYTES, ChapAuthConfig, ChapCredentialStore, ChapSecret};
 
 const CREDENTIAL_SERVICE: &str = "com.projectbaluga.rustdisk.iscsi.chap.v1";
 const RECORD_MAGIC: &[u8; 8] = b"RDSCHAP1";
