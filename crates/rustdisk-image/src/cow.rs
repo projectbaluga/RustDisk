@@ -147,17 +147,21 @@ impl CowDisk {
             &journal_path,
             |capacity_bytes, transactions| {
                 if capacity_bytes != overlay_capacity_bytes {
-                    return Err(crate::transaction::TransactionError::ImageRangeOutOfBounds {
-                        byte_offset: 0,
-                        byte_length: overlay_capacity_bytes,
-                        capacity_bytes,
-                    });
+                    return Err(
+                        crate::transaction::TransactionError::ImageRangeOutOfBounds {
+                            byte_offset: 0,
+                            byte_length: overlay_capacity_bytes,
+                            capacity_bytes,
+                        },
+                    );
                 }
                 for transaction in transactions {
                     for write in &transaction.writes {
                         let byte_length = u64::try_from(write.payload.len())
                             .map_err(|_| crate::transaction::TransactionError::LengthOverflow)?;
-                        let end = write.byte_offset.checked_add(byte_length)
+                        let end = write
+                            .byte_offset
+                            .checked_add(byte_length)
                             .ok_or(crate::transaction::TransactionError::LengthOverflow)?;
                         if write.byte_offset % u64::from(logical_block_size_bytes) != 0
                             || write.payload.is_empty()
@@ -166,11 +170,13 @@ impl CowDisk {
                             return Err(crate::transaction::TransactionError::InvalidRecordShape);
                         }
                         if end > capacity_bytes {
-                            return Err(crate::transaction::TransactionError::ImageRangeOutOfBounds {
-                                byte_offset: write.byte_offset,
-                                byte_length,
-                                capacity_bytes,
-                            });
+                            return Err(
+                                crate::transaction::TransactionError::ImageRangeOutOfBounds {
+                                    byte_offset: write.byte_offset,
+                                    byte_length,
+                                    capacity_bytes,
+                                },
+                            );
                         }
                     }
                 }
