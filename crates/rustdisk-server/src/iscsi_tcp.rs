@@ -26,10 +26,7 @@ impl LoopbackIscsiListener {
     ///
     /// Pass zero to let the operating system choose an available port.
     pub fn bind(port: u16) -> io::Result<Self> {
-        let listener = TcpListener::bind(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            port,
-        ))?;
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port))?;
         Ok(Self { listener })
     }
 
@@ -42,11 +39,7 @@ impl LoopbackIscsiListener {
     ///
     /// A distinct ScsiTarget must be supplied for each client so that client
     /// overlays are not shared accidentally.
-    pub fn serve_next(
-        &self,
-        target: ScsiTarget,
-        policy: LoginPolicy,
-    ) -> Result<(), IscsiTcpError> {
+    pub fn serve_next(&self, target: ScsiTarget, policy: LoginPolicy) -> Result<(), IscsiTcpError> {
         let (stream, _) = self.listener.accept()?;
         serve_connection(stream, target, policy)
     }
@@ -174,7 +167,9 @@ fn handle_scsi_command(
             .try_into()
             .map_err(|_| IscsiTcpError::InvalidScsiCommand)?,
     );
-    let next_cmd_sn = cmd_sn.checked_add(1).ok_or(IscsiTcpError::SequenceOverflow)?;
+    let next_cmd_sn = cmd_sn
+        .checked_add(1)
+        .ok_or(IscsiTcpError::SequenceOverflow)?;
 
     if response.status == ScsiStatus::CheckCondition {
         let sense = encode_sense(response.sense.unwrap_or(ScsiSense {
@@ -237,12 +232,7 @@ fn handle_scsi_command(
     Ok(pdus)
 }
 
-fn scsi_response_pdu(
-    request: &IscsiPdu,
-    status: u8,
-    stat_sn: u32,
-    next_cmd_sn: u32,
-) -> IscsiPdu {
+fn scsi_response_pdu(request: &IscsiPdu, status: u8, stat_sn: u32, next_cmd_sn: u32) -> IscsiPdu {
     let mut pdu = IscsiPdu::new(0x21); // SCSI Response.
     pdu.header_mut()[1] = 0x80;
     pdu.header_mut()[3] = status;
@@ -377,7 +367,11 @@ mod tests {
             let overlay = root.join(format!("{stem}.overlay"));
             let journal = root.join(format!("{stem}.journal"));
             fs::write(&base, vec![0x22; 4096]).expect("create base image");
-            Self { base, overlay, journal }
+            Self {
+                base,
+                overlay,
+                journal,
+            }
         }
 
         fn target(&self) -> ScsiTarget {
@@ -403,8 +397,8 @@ mod tests {
     }
 
     fn read_pdu(stream: &mut TcpStream) -> IscsiPdu {
-        let mut decoder = IscsiStreamDecoder::new(MAX_DATA_SEGMENT_LENGTH_FOR_TEST)
-            .expect("create test decoder");
+        let mut decoder =
+            IscsiStreamDecoder::new(MAX_DATA_SEGMENT_LENGTH_FOR_TEST).expect("create test decoder");
         let mut buffer = [0_u8; 4096];
         loop {
             let count = stream.read(&mut buffer).expect("read response");
@@ -442,14 +436,18 @@ mod tests {
 
         let server = thread::spawn(move || listener.serve_next(target, policy));
         let mut client = TcpStream::connect(address).expect("connect to loopback target");
-        client.set_read_timeout(Some(std::time::Duration::from_secs(5))).expect("read timeout");
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("read timeout");
 
         let security = login_request(
             0,
             1,
             "InitiatorName=iqn.1991-05.com.example:client0\0TargetName=iqn.2026-01.local.rustdisk:target0\0SessionType=Normal\0AuthMethod=None\0HeaderDigest=None\0DataDigest=None\0",
         );
-        client.write_all(&security.encode().expect("encode security login")).expect("send login");
+        client
+            .write_all(&security.encode().expect("encode security login"))
+            .expect("send login");
         assert_eq!(read_pdu(&mut client).header()[0], 0x23);
 
         let operational = login_request(
@@ -457,10 +455,15 @@ mod tests {
             3,
             "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0",
         );
-        client.write_all(&operational.encode().expect("encode operational login")).expect("send operational");
+        client
+            .write_all(&operational.encode().expect("encode operational login"))
+            .expect("send operational");
         let response = read_pdu(&mut client);
         assert_eq!(response.header()[0], 0x23);
-        assert_eq!(u16::from_be_bytes([response.header()[14], response.header()[15]]), 1);
+        assert_eq!(
+            u16::from_be_bytes([response.header()[14], response.header()[15]]),
+            1
+        );
 
         let mut command = IscsiPdu::new(0x01);
         command.header_mut()[1] = 0xC0; // Final + read.
@@ -471,7 +474,9 @@ mod tests {
         cdb[0] = 0x12;
         cdb[4] = 36;
         command.header_mut()[32..48].copy_from_slice(&cdb);
-        client.write_all(&command.encode().expect("encode SCSI command")).expect("send SCSI command");
+        client
+            .write_all(&command.encode().expect("encode SCSI command"))
+            .expect("send SCSI command");
 
         let data_in = read_pdu(&mut client);
         assert_eq!(data_in.header()[0], 0x25);
@@ -480,9 +485,14 @@ mod tests {
 
         let mut logout = IscsiPdu::new(0x06);
         logout.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
-        client.write_all(&logout.encode().expect("encode logout")).expect("send logout");
+        client
+            .write_all(&logout.encode().expect("encode logout"))
+            .expect("send logout");
         assert_eq!(read_pdu(&mut client).header()[0], 0x26);
 
-        server.join().expect("server thread").expect("serve connection");
+        server
+            .join()
+            .expect("server thread")
+            .expect("serve connection");
     }
 }
