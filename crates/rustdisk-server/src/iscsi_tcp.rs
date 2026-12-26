@@ -51,9 +51,9 @@ impl LoopbackIscsiListener {
         registry: &crate::clients::ClientTargetRegistry,
     ) -> Result<(), IscsiTcpError> {
         self.serve_next_with_target_factory(policy, |initiator_name| {
-            registry.open_target(initiator_name).map_err(|error| {
-                IscsiTcpError::TargetInitialization(error.to_string())
-            })
+            registry
+                .open_target(initiator_name)
+                .map_err(|error| IscsiTcpError::TargetInitialization(error.to_string()))
         })
     }
 
@@ -121,12 +121,9 @@ where
                 0x03 => {
                     let response = login.handle_login_request(&pdu)?;
                     if login.is_full_feature() && target.is_none() {
-                        let initiator_name = login
-                            .initiator_name()
-                            .ok_or(IscsiTcpError::NotLoggedIn)?;
-                        let factory = target_factory
-                            .take()
-                            .ok_or(IscsiTcpError::NotLoggedIn)?;
+                        let initiator_name =
+                            login.initiator_name().ok_or(IscsiTcpError::NotLoggedIn)?;
+                        let factory = target_factory.take().ok_or(IscsiTcpError::NotLoggedIn)?;
                         target = Some(factory(initiator_name)?);
                     }
                     stream.write_all(&response.encode()?)?;
@@ -139,9 +136,7 @@ where
                     if !login.is_full_feature() {
                         return Err(IscsiTcpError::NotLoggedIn);
                     }
-                    let target = target
-                        .as_mut()
-                        .ok_or(IscsiTcpError::NotLoggedIn)?;
+                    let target = target.as_mut().ok_or(IscsiTcpError::NotLoggedIn)?;
                     let responses = handle_scsi_command(
                         target,
                         &pdu,
@@ -677,14 +672,11 @@ mod tests {
         };
 
         let server = thread::spawn(move || {
-            listener.serve_next_with_target_factory(
-                policy,
-                move |initiator_name| {
-                    *observed_by_server.lock().expect("lock observed identity") =
-                        Some(initiator_name.to_owned());
-                    Ok(target)
-                },
-            )
+            listener.serve_next_with_target_factory(policy, move |initiator_name| {
+                *observed_by_server.lock().expect("lock observed identity") =
+                    Some(initiator_name.to_owned());
+                Ok(target)
+            })
         });
 
         let mut client = TcpStream::connect(address).expect("connect to loopback target");
