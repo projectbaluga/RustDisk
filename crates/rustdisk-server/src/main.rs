@@ -216,6 +216,70 @@ fn create_image(path: &std::path::Path, size_bytes: u64) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_server_config(config: &ServerConfig) -> Result<(), String> {
+    config
+        .client_registry()
+        .map_err(|error| format!("invalid client registry: {error}"))?;
+
+    for client in &config.clients {
+        let image = ReadOnlyRawImage::open(
+            &client.base_image_path,
+            client.logical_block_size_bytes,
+        )
+        .map_err(|error| {
+            format!(
+                "invalid base image for {} at {}: {error}",
+                client.initiator_name,
+                client.base_image_path.display()
+            )
+        })?;
+        let geometry = image.geometry();
+
+        if client.overlay_mode == OverlayMode::Disposable
+            && (client.overlay_path.exists() || client.journal_path.exists())
+        {
+            return Err(format!(
+                "disposable overlay for {} already exists; inspect and remove stale files before starting",
+                client.initiator_name
+            ));
+        }
+
+        if client.overlay_path.exists() {
+            let metadata = std::fs::metadata(&client.overlay_path).map_err(|error| {
+                format!(
+                    "could not inspect overlay {}: {error}",
+                    client.overlay_path.display()
+                )
+            })?;
+            if !metadata.is_file() || metadata.len() != geometry.capacity_bytes() {
+                return Err(format!(
+                    "overlay {} must be a regular file with capacity {} bytes",
+                    client.overlay_path.display(),
+                    geometry.capacity_bytes()
+                ));
+            }
+        }
+
+        let journal_path = &client.journal_path;
+        if journal_path.exists() {
+            let metadata = std::fs::metadata(journal_path).map_err(|error| {
+                format!(
+                    "could not inspect journal {}: {error}",
+                    journal_path.display()
+                )
+            })?;
+            if !metadata.is_file() {
+                return Err(format!(
+                    "journal {} must be a regular file",
+                    journal_path.display()
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Help => {
@@ -258,82 +322,23 @@ fn run(command: Command) -> Result<(), String> {
         Command::ValidateConfig { path } => {
             let config = ServerConfig::load(&path)
                 .map_err(|error| format!("could not load {}: {error}", path.display()))?;
-            let registry = config
-                .client_registry()
-                .map_err(|error| format!("invalid client registry: {error}"))?;
+            validate_server_config(&config)?;
 
             println!("Target: {}", config.target_name);
             println!("Listen address: 127.0.0.1:{}", config.port);
-            println!("Configured clients: {}", registry.len());
-
+            println!("Configured clients: {}", config.clients.len());
             for client in &config.clients {
-                let image = ReadOnlyRawImage::open(
-                    &client.base_image_path,
-                    client.logical_block_size_bytes,
-                )
-                .map_err(|error| {
-                    format!(
-                        "invalid base image for {} at {}: {error}",
-                        client.initiator_name,
-                        client.base_image_path.display()
-                    )
-                })?;
-                let geometry = image.geometry();
-
-                if client.overlay_mode == OverlayMode::Disposable
-                    && (client.overlay_path.exists() || client.journal_path.exists())
-                {
-                    return Err(format!(
-                        "disposable overlay for {} already exists; inspect and remove stale files before starting",
-                        client.initiator_name
-                    ));
-                }
-
-                if client.overlay_path.exists() {
-                    let metadata = std::fs::metadata(&client.overlay_path).map_err(|error| {
-                        format!(
-                            "could not inspect overlay {}: {error}",
-                            client.overlay_path.display()
-                        )
-                    })?;
-                    if !metadata.is_file() || metadata.len() != geometry.capacity_bytes() {
-                        return Err(format!(
-                            "overlay {} must be a regular file with capacity {} bytes",
-                            client.overlay_path.display(),
-                            geometry.capacity_bytes()
-                        ));
-                    }
-                }
-
-                let journal_path = &client.journal_path;
-                if journal_path.exists() {
-                    let metadata = std::fs::metadata(journal_path).map_err(|error| {
-                        format!(
-                            "could not inspect journal {}: {error}",
-                            journal_path.display()
-                        )
-                    })?;
-                    if !metadata.is_file() {
-                        return Err(format!(
-                            "journal {} must be a regular file",
-                            journal_path.display()
-                        ));
-                    }
-                }
-
                 println!("Client: {}", client.initiator_name);
                 println!("  Base image: {}", client.base_image_path.display());
-                println!("  Capacity: {} bytes", geometry.capacity_bytes());
                 println!(
                     "  Logical block size: {} bytes",
-                    geometry.logical_block_size_bytes()
+                    client.logical_block_size_bytes
                 );
                 println!("  Overlay: {}", client.overlay_path.display());
                 println!("  Journal: {}", client.journal_path.display());
                 println!("  Mode: {:?}", client.overlay_mode);
             }
-
-            println!("Configuration and base-image geometry are valid.");
+            println!("Configuration, base images, and existing overlay sizes are valid.");
             println!("Journal replay and overlay recovery are checked when each client connects.");
             println!("The service remains loopback-only and unauthenticated.");
             Ok(())
@@ -477,6 +482,84 @@ mod tests {
                 logical_block_size: 4096,
             })
         );
+    }
+
+    fn config_for_validation(root: &std::path::Path, mode: &str) -> super::ServerConfig {
+        use std::fs;
+
+        let config_path = root.join("server.conf");
+        fs::write(
+            &config_path,
+            format!(
+                "[server]\ntarget_name = iqn.rustdisk:lab\n[client]\ninitiator_name = iqn.rustdisk:pc01\nbase_image = base.img\noverlay = client.overlay\njournal = client.journal\nlogical_block_size_bytes = 512\noverlay_mode = {mode}\n"
+            ),
+        )
+        .expect("write validation config");
+        super::ServerConfig::load(config_path).expect("load validation config")
+    }
+
+    #[test]
+    fn validates_a_base_image_with_a_new_persistent_overlay() {
+        use super::{create_image, validate_server_config};
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!(
+            "rustdisk-validate-config-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).expect("create validation directory");
+        create_image(&root.join("base.img"), 4096).expect("create base image");
+
+        let config = config_for_validation(&root, "persistent");
+        validate_server_config(&config).expect("valid configuration");
+
+        fs::remove_dir_all(root).expect("remove validation directory");
+    }
+
+    #[test]
+    fn rejects_a_persistent_overlay_with_the_wrong_capacity() {
+        use super::{create_image, validate_server_config};
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!(
+            "rustdisk-validate-size-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).expect("create validation directory");
+        create_image(&root.join("base.img"), 4096).expect("create base image");
+        create_image(&root.join("client.overlay"), 512).expect("create undersized overlay");
+
+        let config = config_for_validation(&root, "persistent");
+        assert!(
+            validate_server_config(&config)
+                .expect_err("reject undersized overlay")
+                .contains("capacity 4096 bytes")
+        );
+
+        fs::remove_dir_all(root).expect("remove validation directory");
+    }
+
+    #[test]
+    fn rejects_stale_disposable_overlay_files() {
+        use super::{create_image, validate_server_config};
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!(
+            "rustdisk-validate-disposable-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).expect("create validation directory");
+        create_image(&root.join("base.img"), 4096).expect("create base image");
+        create_image(&root.join("client.overlay"), 4096).expect("create stale overlay");
+
+        let config = config_for_validation(&root, "disposable");
+        assert!(
+            validate_server_config(&config)
+                .expect_err("reject stale disposable overlay")
+                .contains("already exists")
+        );
+
+        fs::remove_dir_all(root).expect("remove validation directory");
     }
 
     #[test]
