@@ -69,6 +69,7 @@ The current binary is only a scaffold. It explicitly reports that no network or 
 
 - [Master roadmap](ROADMAP.md)
 - [Phase 0 readiness and open decisions](docs/PHASE-0-READINESS.md)
+- [Reference hardware profiles based on CCBoot](docs/REFERENCE-HARDWARE-PROFILES.md)
 - [Product requirements (PRD)](docs/PRD.md)
 - [Software requirements (SRS)](docs/SRS.md)
 - [High-level architecture](docs/ARCHITECTURE.md)
