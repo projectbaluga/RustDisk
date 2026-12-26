@@ -351,8 +351,7 @@ mod tests {
     #[test]
     fn detects_case_insensitive_storage_path_aliases_on_windows() {
         let files = Files::new();
-        let alternate_overlay =
-            PathBuf::from(files.overlay_a.to_string_lossy().to_uppercase());
+        let alternate_overlay = PathBuf::from(files.overlay_a.to_string_lossy().to_uppercase());
         let registry = ClientTargetRegistry::new([
             files.config(
                 "iqn.rustdisk:client-a",
