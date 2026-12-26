@@ -213,7 +213,10 @@ pub fn encode_binary_value(bytes: &[u8]) -> String {
 
 /// Decodes a 0x-prefixed hexadecimal binary value of the exact requested size.
 pub fn decode_binary_value(value: &str, expected_length: usize) -> Result<Vec<u8>, ChapError> {
-    let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) else {
+    let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    else {
         return Err(ChapError::InvalidBinaryValue);
     };
     if hex.len() != expected_length.saturating_mul(2) || !hex.is_ascii() {
