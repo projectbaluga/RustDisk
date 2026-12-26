@@ -215,7 +215,10 @@ impl ScsiTarget {
             return ScsiResponse::check_condition(0x05, 0x24, 0x00);
         };
         let mut data = vec![0_u8; length];
-        match self.disk.read_blocks(BlockRange::new(lba, blocks), &mut data) {
+        match self
+            .disk
+            .read_blocks(BlockRange::new(lba, blocks), &mut data)
+        {
             Ok(()) => ScsiResponse::good(data),
             Err(error) => storage_error(error),
         }
@@ -261,7 +264,8 @@ impl ScsiTarget {
             };
         }
 
-        let Some(expected_length) = transfer_length(blocks, self.disk.logical_block_size_bytes()) else {
+        let Some(expected_length) = transfer_length(blocks, self.disk.logical_block_size_bytes())
+        else {
             return ScsiResponse::check_condition(0x05, 0x24, 0x00);
         };
         if data_out.len() != expected_length {
