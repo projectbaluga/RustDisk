@@ -6,6 +6,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::chap::{
+    CHAP_MD5_ALGORITHM, CHAP_RESPONSE_BYTES, ChapAuthConfig, ChapChallenge, ChapError,
+    chap_md5_response, decode_binary_value, encode_binary_value, verify_chap_response,
+};
 use crate::iscsi::IscsiPdu;
 
 const TARGET_FIRST_BURST_LENGTH: u32 = 64 * 1024;
@@ -81,13 +85,35 @@ pub enum LoginError {
     UnsupportedDigest,
     /// A negotiated integer parameter is invalid.
     InvalidParameter(&'static str),
+    /// CHAP authentication failed without exposing the specific credential failure.
+    ChapAuthenticationFailed,
+    /// The OS cryptographic random source failed during CHAP.
+    ChapEntropyUnavailable,
     /// CmdSN cannot be incremented safely.
     SequenceOverflow,
+}
+
+#[derive(Debug, Clone)]
+enum ChapPhase {
+    AwaitMethod,
+    AwaitAlgorithm,
+    AwaitResponse(ChapChallenge),
+    Authenticated,
+}
+
+#[derive(Debug, Clone)]
+enum LoginAuthentication {
+    UnauthenticatedLoopback,
+    Chap {
+        config: ChapAuthConfig,
+        phase: ChapPhase,
+    },
 }
 
 /// Restricted iSCSI login state for one connection.
 pub struct LoginSession {
     policy: LoginPolicy,
+    authentication: LoginAuthentication,
     stage: LoginStage,
     initiator_name: Option<String>,
     isid: Option<[u8; 6]>,
@@ -107,6 +133,34 @@ impl LoginSession {
         if !policy.allow_unauthenticated_loopback {
             return Err(LoginError::AuthenticationRequired);
         }
+        Self::build(policy, LoginAuthentication::UnauthenticatedLoopback)
+    }
+
+    /// Creates a CHAP-authenticated login session.
+    ///
+    /// CHAP login is independent of the unauthenticated-loopback opt-in. The
+    /// current TCP listener still enforces loopback-only peer addresses until
+    /// network ACLs and the complete service security boundary are implemented.
+    pub fn new_with_chap(
+        policy: LoginPolicy,
+        config: ChapAuthConfig,
+    ) -> Result<Self, LoginError> {
+        if config.target_name() != policy.target_name {
+            return Err(LoginError::TargetNameMismatch);
+        }
+        Self::build(
+            policy,
+            LoginAuthentication::Chap {
+                config,
+                phase: ChapPhase::AwaitMethod,
+            },
+        )
+    }
+
+    fn build(
+        policy: LoginPolicy,
+        authentication: LoginAuthentication,
+    ) -> Result<Self, LoginError> {
         if policy.target_name.is_empty() {
             return Err(LoginError::MissingKey("TargetName"));
         }
@@ -115,6 +169,7 @@ impl LoginSession {
         }
         Ok(Self {
             policy,
+            authentication,
             stage: LoginStage::Security,
             initiator_name: None,
             isid: None,
@@ -211,13 +266,13 @@ impl LoginSession {
         let next_cmd_sn = cmd_sn.wrapping_add(1);
 
         let parameters = parse_text_segment(request.data_segment())?;
-        let response_parameters = match self.stage {
-            LoginStage::Security => self.negotiate_security(&parameters, request)?,
-            LoginStage::Operational => self.negotiate_operational(&parameters)?,
+        let (response_parameters, response_transit) = match self.stage {
+            LoginStage::Security => self.negotiate_security(&parameters, request, transit)?,
+            LoginStage::Operational => (self.negotiate_operational(&parameters)?, transit),
             LoginStage::FullFeature => return Err(LoginError::UnexpectedStage),
         };
 
-        if transit {
+        if response_transit {
             self.stage = self.stage.next().ok_or(LoginError::InvalidTransition)?;
             if self.stage == LoginStage::FullFeature {
                 self.tsih = 1;
@@ -225,8 +280,13 @@ impl LoginSession {
         }
         self.next_cmd_sn = next_cmd_sn;
         let mut response = IscsiPdu::new(0x23); // Login Response.
-        let response_stage = if transit { next_stage } else { current_stage };
-        response.header_mut()[1] = (u8::from(transit) << 7) | (current_stage << 2) | response_stage;
+        let response_stage = if response_transit {
+            next_stage
+        } else {
+            current_stage
+        };
+        response.header_mut()[1] =
+            (u8::from(response_transit) << 7) | (current_stage << 2) | response_stage;
         response.header_mut()[2] = 0;
         response.header_mut()[3] = 0;
         if let Some(isid) = self.isid {
@@ -245,30 +305,153 @@ impl LoginSession {
         &mut self,
         parameters: &BTreeMap<String, String>,
         request: &IscsiPdu,
-    ) -> Result<BTreeMap<String, String>, LoginError> {
-        let initiator_name = required(parameters, "InitiatorName")?;
-        if required(parameters, "TargetName")? != self.policy.target_name {
-            return Err(LoginError::TargetNameMismatch);
-        }
-        if parameters.get("SessionType").map(String::as_str) != Some("Normal") {
-            return Err(LoginError::UnsupportedSessionType);
-        }
-        if !offers(parameters.get("AuthMethod"), "None") {
-            return Err(LoginError::UnsupportedAuthentication);
-        }
-        validate_none_digest(parameters, "HeaderDigest")?;
-        validate_none_digest(parameters, "DataDigest")?;
+        transit: bool,
+    ) -> Result<(BTreeMap<String, String>, bool), LoginError> {
+        match &mut self.authentication {
+            LoginAuthentication::UnauthenticatedLoopback => {
+                let initiator_name = required(parameters, "InitiatorName")?;
+                if required(parameters, "TargetName")? != self.policy.target_name {
+                    return Err(LoginError::TargetNameMismatch);
+                }
+                if parameters.get("SessionType").map(String::as_str) != Some("Normal") {
+                    return Err(LoginError::UnsupportedSessionType);
+                }
+                if !offers(parameters.get("AuthMethod"), "None") {
+                    return Err(LoginError::UnsupportedAuthentication);
+                }
+                validate_none_digest(parameters, "HeaderDigest")?;
+                validate_none_digest(parameters, "DataDigest")?;
 
-        let mut isid = [0_u8; 6];
-        isid.copy_from_slice(&request.header()[8..14]);
-        self.isid = Some(isid);
-        self.initiator_name = Some(initiator_name.to_owned());
+                let mut isid = [0_u8; 6];
+                isid.copy_from_slice(&request.header()[8..14]);
+                self.isid = Some(isid);
+                self.initiator_name = Some(initiator_name.to_owned());
 
-        let mut response = BTreeMap::new();
-        response.insert("AuthMethod".to_owned(), "None".to_owned());
-        response.insert("HeaderDigest".to_owned(), "None".to_owned());
-        response.insert("DataDigest".to_owned(), "None".to_owned());
-        Ok(response)
+                let mut response = BTreeMap::new();
+                response.insert("AuthMethod".to_owned(), "None".to_owned());
+                response.insert("HeaderDigest".to_owned(), "None".to_owned());
+                response.insert("DataDigest".to_owned(), "None".to_owned());
+                Ok((response, transit))
+            }
+            LoginAuthentication::Chap { config, phase } => match phase {
+                ChapPhase::AwaitMethod => {
+                    let initiator_name = required(parameters, "InitiatorName")?;
+                    if required(parameters, "TargetName")? != self.policy.target_name {
+                        return Err(LoginError::TargetNameMismatch);
+                    }
+                    if parameters.get("SessionType").map(String::as_str) != Some("Normal") {
+                        return Err(LoginError::UnsupportedSessionType);
+                    }
+                    if !offers(parameters.get("AuthMethod"), "CHAP") {
+                        return Err(LoginError::UnsupportedAuthentication);
+                    }
+
+                    let mut isid = [0_u8; 6];
+                    isid.copy_from_slice(&request.header()[8..14]);
+                    self.isid = Some(isid);
+                    self.initiator_name = Some(initiator_name.to_owned());
+                    *phase = ChapPhase::AwaitAlgorithm;
+
+                    let mut response = BTreeMap::new();
+                    response.insert("AuthMethod".to_owned(), "CHAP".to_owned());
+                    // Authentication method selection is a response, not the
+                    // end of the Security Negotiation stage.
+                    Ok((response, false))
+                }
+                ChapPhase::AwaitAlgorithm => {
+                    let algorithms = required(parameters, "CHAP_A")?;
+                    if !algorithms
+                        .split(',')
+                        .any(|candidate| candidate.trim() == CHAP_MD5_ALGORITHM.to_string())
+                    {
+                        return Err(LoginError::UnsupportedAuthentication);
+                    }
+                    let challenge = ChapChallenge::generate().map_err(|error| match error {
+                        ChapError::EntropyUnavailable => LoginError::ChapEntropyUnavailable,
+                        _ => LoginError::ChapAuthenticationFailed,
+                    })?;
+                    let mut response = BTreeMap::new();
+                    response.insert("CHAP_A".to_owned(), CHAP_MD5_ALGORITHM.to_string());
+                    response.insert("CHAP_I".to_owned(), challenge.identifier().to_string());
+                    response.insert("CHAP_C".to_owned(), challenge.encoded_value());
+                    *phase = ChapPhase::AwaitResponse(challenge);
+                    Ok((response, false))
+                }
+                ChapPhase::AwaitResponse(challenge) => {
+                    let initiator_name = self
+                        .initiator_name
+                        .as_deref()
+                        .ok_or(LoginError::ChapAuthenticationFailed)?;
+                    let chap_name = required(parameters, "CHAP_N")?;
+                    // This implementation deliberately binds CHAP_N to the
+                    // configured InitiatorName. Separate authentication
+                    // aliases can be added only with an explicit mapping.
+                    if chap_name != initiator_name {
+                        return Err(LoginError::ChapAuthenticationFailed);
+                    }
+                    let received_response = decode_binary_value(
+                        required(parameters, "CHAP_R")?,
+                        CHAP_RESPONSE_BYTES,
+                    )
+                    .map_err(|_| LoginError::ChapAuthenticationFailed)?;
+                    let received_response: [u8; CHAP_RESPONSE_BYTES] = received_response
+                        .try_into()
+                        .map_err(|_| LoginError::ChapAuthenticationFailed)?;
+                    let secret = config
+                        .initiator_secret(chap_name)
+                        .map_err(|_| LoginError::ChapAuthenticationFailed)?;
+                    if !verify_chap_response(
+                        challenge.identifier(),
+                        secret,
+                        challenge.value(),
+                        &received_response,
+                    ) {
+                        return Err(LoginError::ChapAuthenticationFailed);
+                    }
+
+                    let has_mutual_identifier = parameters.contains_key("CHAP_I");
+                    let has_mutual_challenge = parameters.contains_key("CHAP_C");
+                    if has_mutual_identifier != has_mutual_challenge
+                        || (config.require_mutual_authentication() && !has_mutual_identifier)
+                    {
+                        return Err(LoginError::ChapAuthenticationFailed);
+                    }
+
+                    let mut response = BTreeMap::new();
+                    if has_mutual_identifier {
+                        let target_secret = config
+                            .target_secret()
+                            .ok_or(LoginError::ChapAuthenticationFailed)?;
+                        let target_identifier = required(parameters, "CHAP_I")?
+                            .parse::<u8>()
+                            .map_err(|_| LoginError::ChapAuthenticationFailed)?;
+                        let target_challenge = decode_binary_value(
+                            required(parameters, "CHAP_C")?,
+                            CHAP_RESPONSE_BYTES,
+                        )
+                        .map_err(|_| LoginError::ChapAuthenticationFailed)?;
+                        let target_challenge: [u8; CHAP_RESPONSE_BYTES] = target_challenge
+                            .try_into()
+                            .map_err(|_| LoginError::ChapAuthenticationFailed)?;
+                        let target_response = chap_md5_response(
+                            target_identifier,
+                            target_secret,
+                            &target_challenge,
+                        );
+                        response.insert("CHAP_N".to_owned(), config.target_name().to_owned());
+                        response.insert("CHAP_R".to_owned(), encode_binary_value(&target_response));
+                    }
+                    *phase = ChapPhase::Authenticated;
+                    Ok((response, transit))
+                }
+                ChapPhase::Authenticated => {
+                    if !parameters.is_empty() {
+                        return Err(LoginError::ChapAuthenticationFailed);
+                    }
+                    Ok((BTreeMap::new(), transit))
+                }
+            },
+        }
     }
 
     fn negotiate_operational(
