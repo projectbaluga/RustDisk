@@ -58,13 +58,24 @@ impl fmt::Display for JournalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidMagic => write!(f, "invalid journal magic"),
-            Self::UnsupportedVersion(version) => write!(f, "unsupported journal version {version}"),
-            Self::UnsupportedRecordKind(kind) => write!(f, "unsupported journal record kind {kind}"),
+            Self::UnsupportedVersion(version) => {
+                write!(f, "unsupported journal version {version}")
+            }
+            Self::UnsupportedRecordKind(kind) => {
+                write!(f, "unsupported journal record kind {kind}")
+            }
             Self::ZeroSequence => write!(f, "journal sequence must be nonzero"),
-            Self::SequenceDiscontinuity { expected, actual } => write!(f, "journal sequence discontinuity: expected {expected}, got {actual}"),
+            Self::SequenceDiscontinuity { expected, actual } => {
+                write!(
+                    f,
+                    "journal sequence discontinuity: expected {expected}, got {actual}"
+                )
+            }
             Self::EmptyPayload => write!(f, "write journal payload must not be empty"),
             Self::PayloadTooLarge => write!(f, "journal payload exceeds the format limit"),
-            Self::ChecksumMismatch { sequence } => write!(f, "journal checksum mismatch at sequence {sequence}"),
+            Self::ChecksumMismatch { sequence } => {
+                write!(f, "journal checksum mismatch at sequence {sequence}")
+            }
             Self::LengthOverflow => write!(f, "journal record length overflow"),
         }
     }
@@ -81,8 +92,11 @@ impl JournalRecord {
         if self.payload.is_empty() {
             return Err(JournalError::EmptyPayload);
         }
-        let payload_length = u32::try_from(self.payload.len()).map_err(|_| JournalError::PayloadTooLarge)?;
-        let total_length = HEADER_LENGTH.checked_add(self.payload.len()).ok_or(JournalError::LengthOverflow)?;
+        let payload_length =
+            u32::try_from(self.payload.len()).map_err(|_| JournalError::PayloadTooLarge)?;
+        let total_length = HEADER_LENGTH
+            .checked_add(self.payload.len())
+            .ok_or(JournalError::LengthOverflow)?;
 
         let mut encoded = Vec::with_capacity(total_length);
         encoded.extend_from_slice(MAGIC);
@@ -113,7 +127,11 @@ pub fn scan_journal(bytes: &[u8]) -> Result<JournalScan, JournalError> {
     while cursor < bytes.len() {
         let remaining = bytes.len() - cursor;
         if remaining < HEADER_LENGTH {
-            return Ok(JournalScan { records, valid_bytes: cursor, tail: JournalTail::IncompleteRecord });
+            return Ok(JournalScan {
+                records,
+                valid_bytes: cursor,
+                tail: JournalTail::IncompleteRecord,
+            });
         }
 
         let header = &bytes[cursor..cursor + HEADER_LENGTH];
@@ -134,7 +152,10 @@ pub fn scan_journal(bytes: &[u8]) -> Result<JournalScan, JournalError> {
             return Err(JournalError::ZeroSequence);
         }
         if sequence != expected_sequence {
-            return Err(JournalError::SequenceDiscontinuity { expected: expected_sequence, actual: sequence });
+            return Err(JournalError::SequenceDiscontinuity {
+                expected: expected_sequence,
+                actual: sequence,
+            });
         }
 
         let byte_offset = read_u64(&header[20..28]);
@@ -142,9 +163,15 @@ pub fn scan_journal(bytes: &[u8]) -> Result<JournalScan, JournalError> {
         if payload_length == 0 {
             return Err(JournalError::EmptyPayload);
         }
-        let total_length = HEADER_LENGTH.checked_add(payload_length).ok_or(JournalError::LengthOverflow)?;
+        let total_length = HEADER_LENGTH
+            .checked_add(payload_length)
+            .ok_or(JournalError::LengthOverflow)?;
         if remaining < total_length {
-            return Ok(JournalScan { records, valid_bytes: cursor, tail: JournalTail::IncompleteRecord });
+            return Ok(JournalScan {
+                records,
+                valid_bytes: cursor,
+                tail: JournalTail::IncompleteRecord,
+            });
         }
 
         let payload_start = cursor + HEADER_LENGTH;
@@ -156,12 +183,22 @@ pub fn scan_journal(bytes: &[u8]) -> Result<JournalScan, JournalError> {
             return Err(JournalError::ChecksumMismatch { sequence });
         }
 
-        records.push(JournalRecord { sequence, byte_offset, payload: payload.to_vec() });
+        records.push(JournalRecord {
+            sequence,
+            byte_offset,
+            payload: payload.to_vec(),
+        });
         cursor = record_end;
-        expected_sequence = expected_sequence.checked_add(1).ok_or(JournalError::LengthOverflow)?;
+        expected_sequence = expected_sequence
+            .checked_add(1)
+            .ok_or(JournalError::LengthOverflow)?;
     }
 
-    Ok(JournalScan { records, valid_bytes: cursor, tail: JournalTail::Clean })
+    Ok(JournalScan {
+        records,
+        valid_bytes: cursor,
+        tail: JournalTail::Clean,
+    })
 }
 
 fn read_u16(bytes: &[u8]) -> u16 {
@@ -173,7 +210,9 @@ fn read_u32(bytes: &[u8]) -> u32 {
 }
 
 fn read_u64(bytes: &[u8]) -> u64 {
-    u64::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
+    u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
 }
 
 fn crc32c_parts(first: &[u8], second: &[u8]) -> u32 {
@@ -193,7 +232,11 @@ mod tests {
     use super::{JournalError, JournalRecord, JournalTail, scan_journal};
 
     fn record(sequence: u64, offset: u64, payload: &[u8]) -> JournalRecord {
-        JournalRecord { sequence, byte_offset: offset, payload: payload.to_vec() }
+        JournalRecord {
+            sequence,
+            byte_offset: offset,
+            payload: payload.to_vec(),
+        }
     }
 
     #[test]
@@ -201,6 +244,7 @@ mod tests {
         let original = record(1, 4096, b"durable-data");
         let encoded = original.encode().expect("encode record");
         let scan = scan_journal(&encoded).expect("scan journal");
+
         assert_eq!(scan.records, vec![original]);
         assert_eq!(scan.valid_bytes, encoded.len());
         assert_eq!(scan.tail, JournalTail::Clean);
@@ -212,6 +256,7 @@ mod tests {
         let second = record(2, 512, b"second");
         let mut bytes = first.encode().expect("encode first");
         bytes.extend(second.encode().expect("encode second"));
+
         let scan = scan_journal(&bytes).expect("scan journal");
         assert_eq!(scan.records, vec![first, second]);
         assert_eq!(scan.tail, JournalTail::Clean);
@@ -221,6 +266,7 @@ mod tests {
     fn reports_a_torn_header_as_incomplete_tail() {
         let encoded = record(1, 0, b"payload").encode().expect("encode record");
         let scan = scan_journal(&encoded[..12]).expect("scan partial header");
+
         assert!(scan.records.is_empty());
         assert_eq!(scan.valid_bytes, 0);
         assert_eq!(scan.tail, JournalTail::IncompleteRecord);
@@ -230,6 +276,7 @@ mod tests {
     fn reports_a_torn_payload_without_accepting_it() {
         let encoded = record(1, 0, b"payload").encode().expect("encode record");
         let scan = scan_journal(&encoded[..encoded.len() - 1]).expect("scan partial payload");
+
         assert!(scan.records.is_empty());
         assert_eq!(scan.valid_bytes, 0);
         assert_eq!(scan.tail, JournalTail::IncompleteRecord);
@@ -239,19 +286,31 @@ mod tests {
     fn rejects_payload_corruption() {
         let mut encoded = record(1, 0, b"payload").encode().expect("encode record");
         *encoded.last_mut().expect("payload byte") ^= 0x80;
-        assert_eq!(scan_journal(&encoded), Err(JournalError::ChecksumMismatch { sequence: 1 }));
+
+        assert_eq!(
+            scan_journal(&encoded),
+            Err(JournalError::ChecksumMismatch { sequence: 1 })
+        );
     }
 
     #[test]
     fn rejects_sequence_gaps() {
         let encoded = record(2, 0, b"payload").encode().expect("encode record");
-        assert_eq!(scan_journal(&encoded), Err(JournalError::SequenceDiscontinuity { expected: 1, actual: 2 }));
+
+        assert_eq!(
+            scan_journal(&encoded),
+            Err(JournalError::SequenceDiscontinuity {
+                expected: 1,
+                actual: 2
+            })
+        );
     }
 
     #[test]
     fn rejects_corrupt_complete_record_instead_of_treating_it_as_a_torn_tail() {
         let mut encoded = record(1, 0, b"payload").encode().expect("encode record");
         encoded[0] ^= 0x01;
+
         assert_eq!(scan_journal(&encoded), Err(JournalError::InvalidMagic));
     }
 
@@ -263,6 +322,7 @@ mod tests {
     #[test]
     fn accepts_empty_journal() {
         let scan = scan_journal(&[]).expect("scan empty journal");
+
         assert!(scan.records.is_empty());
         assert_eq!(scan.valid_bytes, 0);
         assert_eq!(scan.tail, JournalTail::Clean);
