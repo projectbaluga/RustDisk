@@ -39,7 +39,11 @@ pub struct ScsiResponse {
 
 impl ScsiResponse {
     fn good(data: Vec<u8>) -> Self {
-        Self { status: ScsiStatus::Good, data, sense: None }
+        Self {
+            status: ScsiStatus::Good,
+            data,
+            sense: None,
+        }
     }
 
     fn check_condition(key: u8, asc: u8, ascq: u8) -> Self {
@@ -157,7 +161,10 @@ impl ScsiTarget {
         };
 
         let mut data = vec![0_u8; length];
-        match self.disk.read_blocks(BlockRange::new(lba, blocks), &mut data) {
+        match self
+            .disk
+            .read_blocks(BlockRange::new(lba, blocks), &mut data)
+        {
             Ok(()) => ScsiResponse::good(data),
             Err(error) => storage_error(error),
         }
@@ -208,9 +215,7 @@ fn storage_error(error: CowDiskError) -> ScsiResponse {
         | CowDiskError::Journal(_)
         | CowDiskError::Io(_)
         | CowDiskError::GeometryMismatch
-        | CowDiskError::DisposablePathExists => {
-            ScsiResponse::check_condition(0x03, 0x11, 0x00)
-        }
+        | CowDiskError::DisposablePathExists => ScsiResponse::check_condition(0x03, 0x11, 0x00),
     }
 }
 
@@ -239,7 +244,11 @@ mod tests {
             let overlay = root.join(format!("{stem}.overlay"));
             let journal = root.join(format!("{stem}.journal"));
             fs::write(&base, vec![0x44; 4096]).expect("create base image");
-            Self { base, overlay, journal }
+            Self {
+                base,
+                overlay,
+                journal,
+            }
         }
 
         fn target(&self) -> ScsiTarget {
@@ -288,8 +297,14 @@ mod tests {
         let mut target = files.target();
         let response = target.execute(&[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[]);
         assert_eq!(response.status, ScsiStatus::Good);
-        assert_eq!(u32::from_be_bytes(response.data[0..4].try_into().unwrap()), 7);
-        assert_eq!(u32::from_be_bytes(response.data[4..8].try_into().unwrap()), 512);
+        assert_eq!(
+            u32::from_be_bytes(response.data[0..4].try_into().unwrap()),
+            7
+        );
+        assert_eq!(
+            u32::from_be_bytes(response.data[4..8].try_into().unwrap()),
+            512
+        );
     }
 
     #[test]
