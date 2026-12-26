@@ -424,8 +424,8 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChapVaultError, CredentialIdentity, CredentialRole, credential_entry_name, encode_record,
-        parse_record, validate_identity,
+        ChapVaultError, CredentialIdentity, credential_entry_name, encode_record, parse_record,
+        validate_identity,
     };
     use crate::chap::ChapSecret;
 
