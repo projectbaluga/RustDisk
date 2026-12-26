@@ -6,6 +6,7 @@
 
 pub mod journal;
 pub mod transaction;
+pub mod writable;
 
 use std::error::Error;
 use std::fmt;
