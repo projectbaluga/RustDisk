@@ -3,6 +3,7 @@
 //! This module defines the transaction protocol layer. It does not perform
 //! file I/O, replay image writes, or claim power-loss durability.
 
+use fs2::FileExt as Fs2FileExt;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
@@ -125,6 +126,7 @@ pub enum TransactionError {
     CommitSummaryMismatch,
     DuplicateTransactionId(u128),
     Poisoned,
+    Locked,
     JournalTooLargeAfterAppend,
     Io {
         kind: std::io::ErrorKind,
@@ -285,9 +287,9 @@ pub fn scan_transactions(bytes: &[u8]) -> Result<TransactionScan, TransactionErr
 
 /// File-backed transaction journal.
 ///
-/// The writer serializes callers within this process. It does not acquire an
-/// operating-system cross-process lock; callers must provide exclusive
-/// ownership of the journal path. A failed write or sync poisons this handle.
+/// The writer serializes callers within this process and holds an operating-
+/// system exclusive file lock for the lifetime of the handle. A failed write
+/// or sync poisons this handle.
 /// Reopen it to determine whether the last transaction committed.
 pub struct FileTransactionJournal {
     state: Mutex<FileTransactionJournalState>,
@@ -303,6 +305,7 @@ struct FileTransactionJournalState {
 impl FileTransactionJournal {
     /// Opens a journal, validates it, and removes any uncommitted final
     /// transaction before returning the committed transactions for recovery.
+    /// An exclusive operating-system lock is held until the journal is dropped.
     ///
     /// Complete-record corruption is rejected. A torn final record outside a
     /// transaction is truncated to the last valid boundary. If a transaction
@@ -317,6 +320,13 @@ impl FileTransactionJournal {
             .truncate(false)
             .open(path)
             .map_err(transaction_io_error)?;
+        file.try_lock_exclusive().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                TransactionError::Locked
+            } else {
+                transaction_io_error(error)
+            }
+        })?;
         let length = file.metadata().map_err(transaction_io_error)?.len();
         let length = usize::try_from(length).map_err(|_| TransactionError::JournalTooLarge)?;
         if length > MAX_JOURNAL_BYTES {
@@ -641,6 +651,32 @@ mod tests {
         assert_eq!(scan.pending_transaction_id, Some(42));
         assert_eq!(scan.pending_start_bytes, Some(0));
         assert!(scan.incomplete_tail);
+    }
+
+    #[test]
+    fn file_transaction_journal_rejects_a_second_process_owner() {
+        use super::{FileTransactionJournal, TransactionError};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rustdisk-transaction-lock-{}-{id}.log",
+            std::process::id()
+        ));
+        {
+            let (_first, recovered) =
+                FileTransactionJournal::open(&path).expect("open first journal owner");
+            assert!(recovered.is_empty());
+            assert!(matches!(
+                FileTransactionJournal::open(&path),
+                Err(TransactionError::Locked)
+            ));
+        }
+        let (_after_release, recovered) =
+            FileTransactionJournal::open(&path).expect("lock released after drop");
+        assert!(recovered.is_empty());
+        drop(_after_release);
+        std::fs::remove_file(path).expect("remove journal");
     }
 
     #[test]
