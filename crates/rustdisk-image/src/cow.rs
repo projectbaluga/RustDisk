@@ -139,9 +139,46 @@ impl CowDisk {
             return Err(CowDiskError::GeometryMismatch);
         }
 
-        let overlay = JournaledRawImage::open(&overlay_path, &journal_path)?;
+        let overlay_capacity_bytes = capacity_blocks
+            .checked_mul(u64::from(logical_block_size_bytes))
+            .ok_or(CowDiskError::RangeOutOfBounds)?;
+        let overlay = JournaledRawImage::open_with_validator(
+            &overlay_path,
+            &journal_path,
+            |capacity_bytes, transactions| {
+                if capacity_bytes != overlay_capacity_bytes {
+                    return Err(crate::transaction::TransactionError::ImageRangeOutOfBounds {
+                        byte_offset: 0,
+                        byte_length: overlay_capacity_bytes,
+                        capacity_bytes,
+                    });
+                }
+                for transaction in transactions {
+                    for write in &transaction.writes {
+                        let byte_length = u64::try_from(write.payload.len())
+                            .map_err(|_| crate::transaction::TransactionError::LengthOverflow)?;
+                        let end = write.byte_offset.checked_add(byte_length)
+                            .ok_or(crate::transaction::TransactionError::LengthOverflow)?;
+                        if write.byte_offset % u64::from(logical_block_size_bytes) != 0
+                            || write.payload.is_empty()
+                            || write.payload.len() % block_size != 0
+                        {
+                            return Err(crate::transaction::TransactionError::InvalidRecordShape);
+                        }
+                        if end > capacity_bytes {
+                            return Err(crate::transaction::TransactionError::ImageRangeOutOfBounds {
+                                byte_offset: write.byte_offset,
+                                byte_length,
+                                capacity_bytes,
+                            });
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )?;
         // The journal lock is now held. Reconstruct the block-presence map
-        // from the validated transactions returned by the recovery open.
+        // from the prevalidated transactions returned by the recovery open.
         let mut modified_blocks = HashSet::new();
         for transaction in overlay.recovered_transactions() {
             for write in &transaction.writes {
