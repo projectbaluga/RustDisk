@@ -417,7 +417,30 @@ impl FileTransactionJournal {
         journal_path: impl AsRef<Path>,
         image_path: impl AsRef<Path>,
     ) -> Result<(Self, Vec<CommittedTransaction>), TransactionError> {
+        Self::open_with_image_recovery_and_transactions_validated(
+            journal_path,
+            image_path,
+            |_, _| Ok(()),
+        )
+    }
+
+    /// Validates the complete recovery set before applying any committed write.
+    ///
+    /// The journal remains locked while validation and replay are performed.
+    /// A validator error leaves the backing image untouched.
+    pub fn open_with_image_recovery_and_transactions_validated<F>(
+        journal_path: impl AsRef<Path>,
+        image_path: impl AsRef<Path>,
+        validate: F,
+    ) -> Result<(Self, Vec<CommittedTransaction>), TransactionError>
+    where
+        F: FnOnce(u64, &[CommittedTransaction]) -> Result<(), TransactionError>,
+    {
         let (journal, committed) = Self::open(journal_path)?;
+        let capacity_bytes = std::fs::metadata(image_path.as_ref())
+            .map_err(transaction_io_error)?
+            .len();
+        validate(capacity_bytes, &committed)?;
         replay_committed_transactions(image_path, &committed)?;
         Ok((journal, committed))
     }
