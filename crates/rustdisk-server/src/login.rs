@@ -1,0 +1,422 @@
+//! Restricted iSCSI login negotiation for the initial loopback prototype.
+//!
+//! Only unauthenticated login with digest negotiation disabled is supported.
+//! A future TCP server must bind this policy to loopback only; it must not
+//! expose this login mode to an untrusted or shared network.
+
+use std::collections::BTreeMap;
+
+use crate::iscsi::IscsiPdu;
+
+/// iSCSI login negotiation stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginStage {
+    /// Security negotiation.
+    Security,
+    /// Operational parameter negotiation.
+    Operational,
+    /// Full feature phase.
+    FullFeature,
+}
+
+impl LoginStage {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Security => 0,
+            Self::Operational => 1,
+            Self::FullFeature => 3,
+        }
+    }
+
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::Security => Some(Self::Operational),
+            Self::Operational => Some(Self::FullFeature),
+            Self::FullFeature => None,
+        }
+    }
+}
+
+/// Policy for the restricted login negotiator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginPolicy {
+    /// Exact target IQN accepted by this login session.
+    pub target_name: String,
+    /// Maximum data segment the target advertises as receive capacity.
+    pub max_recv_data_segment_length: u32,
+    /// Must be true only when the caller restricts access to loopback.
+    pub allow_unauthenticated_loopback: bool,
+}
+
+/// Login negotiation failures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginError {
+    /// PDU is not an iSCSI Login Request.
+    NotLoginRequest,
+    /// Login request uses an unsupported protocol version.
+    UnsupportedVersion,
+    /// Login request stage does not match the session stage.
+    UnexpectedStage,
+    /// Login requested an unsupported stage transition.
+    InvalidTransition,
+    /// Text segment is malformed or not UTF-8.
+    MalformedText,
+    /// A text key appears more than once.
+    DuplicateKey(String),
+    /// Required key is absent.
+    MissingKey(&'static str),
+    /// Initiator supplied a target name that does not match this target.
+    TargetNameMismatch,
+    /// Only normal sessions are supported.
+    UnsupportedSessionType,
+    /// Unauthenticated login is disabled by policy.
+    AuthenticationRequired,
+    /// The initiator did not offer the None authentication method.
+    UnsupportedAuthentication,
+    /// Digest negotiation must resolve to None.
+    UnsupportedDigest,
+    /// A negotiated integer parameter is invalid.
+    InvalidParameter(&'static str),
+    /// CmdSN cannot be incremented safely.
+    SequenceOverflow,
+}
+
+/// Restricted iSCSI login state for one connection.
+pub struct LoginSession {
+    policy: LoginPolicy,
+    stage: LoginStage,
+    initiator_name: Option<String>,
+    isid: Option<[u8; 6]>,
+    tsih: u16,
+}
+
+impl LoginSession {
+    /// Creates a new login session. Unauthenticated mode is rejected unless
+    /// the caller explicitly marks the listener as loopback-only.
+    pub fn new(policy: LoginPolicy) -> Result<Self, LoginError> {
+        if !policy.allow_unauthenticated_loopback {
+            return Err(LoginError::AuthenticationRequired);
+        }
+        if policy.target_name.is_empty() {
+            return Err(LoginError::MissingKey("TargetName"));
+        }
+        if policy.max_recv_data_segment_length == 0 {
+            return Err(LoginError::InvalidParameter("MaxRecvDataSegmentLength"));
+        }
+        Ok(Self {
+            policy,
+            stage: LoginStage::Security,
+            initiator_name: None,
+            isid: None,
+            tsih: 0,
+        })
+    }
+
+    /// Returns the current login stage.
+    #[must_use]
+    pub const fn stage(&self) -> LoginStage {
+        self.stage
+    }
+
+    /// Returns the initiator name after successful security negotiation.
+    #[must_use]
+    pub fn initiator_name(&self) -> Option<&str> {
+        self.initiator_name.as_deref()
+    }
+
+    /// Returns true after transition to the full feature phase.
+    #[must_use]
+    pub const fn is_full_feature(&self) -> bool {
+        matches!(self.stage, LoginStage::FullFeature)
+    }
+
+    /// Processes one Login Request and returns a Login Response.
+    pub fn handle_login_request(&mut self, request: &IscsiPdu) -> Result<IscsiPdu, LoginError> {
+        if request.header()[0] & 0x3F != 0x03 {
+            return Err(LoginError::NotLoginRequest);
+        }
+        if request.header()[2] != 0 || request.header()[3] != 0 {
+            return Err(LoginError::UnsupportedVersion);
+        }
+
+        let flags = request.header()[1];
+        let current_stage = (flags >> 2) & 0x03;
+        let next_stage = flags & 0x03;
+        let transit = flags & 0x80 != 0;
+        if current_stage != self.stage.code() {
+            return Err(LoginError::UnexpectedStage);
+        }
+        if transit && self.stage.next().map(LoginStage::code) != Some(next_stage) {
+            return Err(LoginError::InvalidTransition);
+        }
+
+        let parameters = parse_text_segment(request.data_segment())?;
+        let response_parameters = match self.stage {
+            LoginStage::Security => self.negotiate_security(&parameters, request)?,
+            LoginStage::Operational => self.negotiate_operational(&parameters)?,
+            LoginStage::FullFeature => return Err(LoginError::UnexpectedStage),
+        };
+
+        if transit {
+            self.stage = self.stage.next().ok_or(LoginError::InvalidTransition)?;
+            if self.stage == LoginStage::FullFeature {
+                self.tsih = 1;
+            }
+        }
+
+        let cmd_sn = u32::from_be_bytes(
+            request.header()[24..28]
+                .try_into()
+                .map_err(|_| LoginError::SequenceOverflow)?,
+        );
+        let next_cmd_sn = cmd_sn.checked_add(1).ok_or(LoginError::SequenceOverflow)?;
+        let mut response = IscsiPdu::new(0x23); // Login Response.
+        let response_stage = if transit { next_stage } else { current_stage };
+        response.header_mut()[1] =
+            (u8::from(transit) << 7) | (current_stage << 2) | response_stage;
+        response.header_mut()[2] = 0;
+        response.header_mut()[3] = 0;
+        if let Some(isid) = self.isid {
+            response.header_mut()[8..14].copy_from_slice(&isid);
+        }
+        response.header_mut()[14..16].copy_from_slice(&self.tsih.to_be_bytes());
+        response.header_mut()[16..20].copy_from_slice(&request.header()[16..20]);
+        response.header_mut()[24..28].copy_from_slice(&0_u32.to_be_bytes());
+        response.header_mut()[28..32].copy_from_slice(&next_cmd_sn.to_be_bytes());
+        response.header_mut()[32..36].copy_from_slice(&next_cmd_sn.to_be_bytes());
+        response.set_data_segment(encode_text_segment(&response_parameters));
+        Ok(response)
+    }
+
+    fn negotiate_security(
+        &mut self,
+        parameters: &BTreeMap<String, String>,
+        request: &IscsiPdu,
+    ) -> Result<BTreeMap<String, String>, LoginError> {
+        let initiator_name = required(parameters, "InitiatorName")?;
+        if required(parameters, "TargetName")? != self.policy.target_name {
+            return Err(LoginError::TargetNameMismatch);
+        }
+        if parameters.get("SessionType").map(String::as_str) != Some("Normal") {
+            return Err(LoginError::UnsupportedSessionType);
+        }
+        if !offers(parameters.get("AuthMethod"), "None") {
+            return Err(LoginError::UnsupportedAuthentication);
+        }
+        validate_none_digest(parameters, "HeaderDigest")?;
+        validate_none_digest(parameters, "DataDigest")?;
+
+        let mut isid = [0_u8; 6];
+        isid.copy_from_slice(&request.header()[8..14]);
+        self.isid = Some(isid);
+        self.initiator_name = Some(initiator_name.to_owned());
+
+        let mut response = BTreeMap::new();
+        response.insert("AuthMethod".to_owned(), "None".to_owned());
+        response.insert("HeaderDigest".to_owned(), "None".to_owned());
+        response.insert("DataDigest".to_owned(), "None".to_owned());
+        Ok(response)
+    }
+
+    fn negotiate_operational(
+        &self,
+        parameters: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>, LoginError> {
+        validate_none_digest(parameters, "HeaderDigest")?;
+        validate_none_digest(parameters, "DataDigest")?;
+        validate_numeric_parameter(parameters, "MaxConnections", 1)?;
+        validate_numeric_parameter(parameters, "ErrorRecoveryLevel", 0)?;
+
+        let mut response = BTreeMap::new();
+        response.insert("HeaderDigest".to_owned(), "None".to_owned());
+        response.insert("DataDigest".to_owned(), "None".to_owned());
+        response.insert("MaxConnections".to_owned(), "1".to_owned());
+        response.insert("InitialR2T".to_owned(), "Yes".to_owned());
+        response.insert("ImmediateData".to_owned(), "Yes".to_owned());
+        response.insert(
+            "MaxRecvDataSegmentLength".to_owned(),
+            self.policy.max_recv_data_segment_length.to_string(),
+        );
+        response.insert("FirstBurstLength".to_owned(), "65536".to_owned());
+        response.insert("MaxBurstLength".to_owned(), "262144".to_owned());
+        response.insert("MaxOutstandingR2T".to_owned(), "1".to_owned());
+        response.insert("ErrorRecoveryLevel".to_owned(), "0".to_owned());
+        Ok(response)
+    }
+}
+
+fn required<'a>(
+    parameters: &'a BTreeMap<String, String>,
+    key: &'static str,
+) -> Result<&'a str, LoginError> {
+    parameters
+        .get(key)
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or(LoginError::MissingKey(key))
+}
+
+fn offers(value: Option<&String>, option: &str) -> bool {
+    value.is_some_and(|value| value.split(',').any(|candidate| candidate.trim() == option))
+}
+
+fn validate_none_digest(
+    parameters: &BTreeMap<String, String>,
+    key: &'static str,
+) -> Result<(), LoginError> {
+    if parameters.get(key).is_some_and(|value| !offers(Some(value), "None")) {
+        return Err(LoginError::UnsupportedDigest);
+    }
+    Ok(())
+}
+
+fn validate_numeric_parameter(
+    parameters: &BTreeMap<String, String>,
+    key: &'static str,
+    supported: u32,
+) -> Result<(), LoginError> {
+    if let Some(value) = parameters.get(key) {
+        let parsed = value.parse::<u32>().map_err(|_| LoginError::InvalidParameter(key))?;
+        if parsed != supported {
+            return Err(LoginError::InvalidParameter(key));
+        }
+    }
+    Ok(())
+}
+
+fn parse_text_segment(data: &[u8]) -> Result<BTreeMap<String, String>, LoginError> {
+    if !data.is_empty() && data.last() != Some(&0) {
+        return Err(LoginError::MalformedText);
+    }
+    let mut parameters = BTreeMap::new();
+    for entry in data.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+        let entry = std::str::from_utf8(entry).map_err(|_| LoginError::MalformedText)?;
+        let (key, value) = entry.split_once('=').ok_or(LoginError::MalformedText)?;
+        if key.is_empty() || parameters.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err(LoginError::DuplicateKey(key.to_owned()));
+        }
+    }
+    Ok(parameters)
+}
+
+fn encode_text_segment(parameters: &BTreeMap<String, String>) -> Vec<u8> {
+    let mut data = Vec::new();
+    for (key, value) in parameters {
+        data.extend_from_slice(key.as_bytes());
+        data.push(b'=');
+        data.extend_from_slice(value.as_bytes());
+        data.push(0);
+    }
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LoginError, LoginPolicy, LoginSession, LoginStage};
+    use crate::iscsi::IscsiPdu;
+    use std::collections::BTreeMap;
+
+    fn session() -> LoginSession {
+        LoginSession::new(LoginPolicy {
+            target_name: "iqn.2026-01.local.rustdisk:target0".to_owned(),
+            max_recv_data_segment_length: 262_144,
+            allow_unauthenticated_loopback: true,
+        })
+        .expect("create login session")
+    }
+
+    fn request(stage: u8, next_stage: u8, transit: bool, text: &str) -> IscsiPdu {
+        let mut pdu = IscsiPdu::new(0x03);
+        pdu.header_mut()[1] = (u8::from(transit) << 7) | (stage << 2) | next_stage;
+        pdu.header_mut()[8..14].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        pdu.header_mut()[16..20].copy_from_slice(&7_u32.to_be_bytes());
+        pdu.header_mut()[24..28].copy_from_slice(&9_u32.to_be_bytes());
+        pdu.set_data_segment(text.as_bytes().to_vec());
+        pdu
+    }
+
+    fn security_text(target_name: &str, auth: &str) -> String {
+        format!(
+            "InitiatorName=iqn.1991-05.com.example:client0\0TargetName={target_name}\0SessionType=Normal\0AuthMethod={auth}\0HeaderDigest=None\0DataDigest=None\0"
+        )
+    }
+
+    fn response_parameters(pdu: &IscsiPdu) -> BTreeMap<String, String> {
+        let mut result = BTreeMap::new();
+        for entry in pdu.data_segment().split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+            let text = std::str::from_utf8(entry).expect("UTF-8 response");
+            let (key, value) = text.split_once('=').expect("key/value");
+            result.insert(key.to_owned(), value.to_owned());
+        }
+        result
+    }
+
+    #[test]
+    fn security_stage_accepts_none_only_under_loopback_policy() {
+        let mut session = session();
+        let text = security_text("iqn.2026-01.local.rustdisk:target0", "CHAP,None");
+        let response = session
+            .handle_login_request(&request(0, 1, true, &text))
+            .expect("security negotiation");
+
+        assert_eq!(response.header()[0], 0x23);
+        assert_eq!(session.stage(), LoginStage::Operational);
+        assert_eq!(
+            session.initiator_name(),
+            Some("iqn.1991-05.com.example:client0")
+        );
+        assert_eq!(response_parameters(&response).get("AuthMethod").unwrap(), "None");
+    }
+
+    #[test]
+    fn operational_stage_transitions_to_full_feature_phase() {
+        let mut session = session();
+        let text = security_text("iqn.2026-01.local.rustdisk:target0", "None");
+        session
+            .handle_login_request(&request(0, 1, true, &text))
+            .expect("security negotiation");
+
+        let operational = "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0";
+        let response = session
+            .handle_login_request(&request(1, 3, true, operational))
+            .expect("operational negotiation");
+
+        assert_eq!(session.stage(), LoginStage::FullFeature);
+        assert!(session.is_full_feature());
+        assert_eq!(u16::from_be_bytes([response.header()[14], response.header()[15]]), 1);
+        assert_eq!(
+            response_parameters(&response).get("MaxRecvDataSegmentLength").unwrap(),
+            "262144"
+        );
+    }
+
+    #[test]
+    fn rejects_target_name_mismatch() {
+        let mut session = session();
+        let text = security_text("iqn.wrong:target", "None");
+        assert_eq!(
+            session.handle_login_request(&request(0, 1, true, &text)),
+            Err(LoginError::TargetNameMismatch)
+        );
+    }
+
+    #[test]
+    fn rejects_login_without_none_authentication_offer() {
+        let mut session = session();
+        let text = security_text("iqn.2026-01.local.rustdisk:target0", "CHAP");
+        assert_eq!(
+            session.handle_login_request(&request(0, 1, true, &text)),
+            Err(LoginError::UnsupportedAuthentication)
+        );
+    }
+
+    #[test]
+    fn refuses_unauthenticated_policy_without_loopback_guard() {
+        let result = LoginSession::new(LoginPolicy {
+            target_name: "iqn.2026-01.local.rustdisk:target0".to_owned(),
+            max_recv_data_segment_length: 262_144,
+            allow_unauthenticated_loopback: false,
+        });
+        assert_eq!(result.err(), Some(LoginError::AuthenticationRequired));
+    }
+}
