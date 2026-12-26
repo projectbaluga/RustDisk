@@ -6,7 +6,7 @@ RustDisk is an independent project to build a reliable, high-performance diskles
 
 RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Early engineering scaffold.** RustDisk is not production-ready. The shared core validates block geometry and LBA ranges, and the image crate provides a read-only raw-image reader. Writable virtual disks, iSCSI serving, network boot, copy-on-write overlays, and write-back recovery have not yet been implemented or proven.
+> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, raw-image access, a journal-backed writable image primitive, and an initial per-client copy-on-write disk layer. Network serving, iSCSI, PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
 
 ## Product goals
 
@@ -52,7 +52,7 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | PRD, SRS and architecture baseline | Documented |
 | Checked block geometry and LBA range conversion | Implemented in core; Windows and Ubuntu CI passed |
 | Read-only raw-image reader | Implemented in rustdisk-image; Windows and Ubuntu CI passed |
-| Committed transaction replay | Implemented with exclusive image locking, full-range prevalidation, positional writes, and per-transaction sync; CI pending |
+| Committed transaction replay | Implemented with exclusive image locking, full-range prevalidation, positional writes, and per-transaction sync; CI passed |
 | iSCSI/SCSI, Windows host I/O and boot PoC specifications | Drafted |
 | Dependency/license audit and compatibility matrix | Drafted |
 | Minimal Rust workspace | Created |
@@ -61,13 +61,13 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | Documentation checks | Passed |
 | PXE/DHCP/TFTP services | Not implemented |
 | iSCSI target | Not implemented |
-| Writable backing-image I/O | Not implemented |
-| Copy-on-write/write-back | Not implemented |
+| Journal-backed writable raw-image API | Implemented; CI validation pending |
+| Per-client copy-on-write overlay | Initial implementation: immutable base reads, independent overlay+journal, persistent/disposable modes; CI validation pending |
 | Windows network boot | Not proven |
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. Direct writable-image APIs are still withheld. The storage crate can open a transaction journal, replay validated committed writes into the image before returning the journal for further writes, and hold exclusive locks during recovery. Replay is idempotent, prevalidates every write range before mutation, and syncs after each transaction. Journal checkpoint/retirement and a production-facing write API are still not implemented. Network services and client boot are also not yet implemented.
+The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. The storage crate now includes a journal-backed writable raw-image API and an initial `CowDisk` layer. Each client can use a separate overlay and journal; reads fall back to the shared base until a block is written, and persistent overlays are reconstructed from committed journal records after reopening. Disposable overlays are removed when the disk handle closes. Multi-block COW writes are currently committed one block at a time, so they are not an all-or-nothing multi-block transaction. Journal checkpoint/retirement, comprehensive fault-injection testing, and production crash-consistency validation remain outstanding. Network services and client boot are not yet implemented.
 
 ## Documentation
 
@@ -91,7 +91,7 @@ The server executable provides help/version output, read-only `inspect-image`, a
 ## Workspace components
 
 - rustdisk-core — shared domain types and validated block geometry.
-- rustdisk-image — read-only raw-image access, transaction journaling, and guarded committed-transaction replay.
+- rustdisk-image — raw-image access, journal-backed writes, committed-transaction replay, and per-client copy-on-write overlays.
 - rustdisk-server — local CLI for raw-image creation and inspection; no network services are started.
 
 ## Workspace commands
