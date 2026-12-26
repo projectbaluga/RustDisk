@@ -42,8 +42,7 @@ impl JournaledRawImage {
             )));
         }
 
-        let journal =
-            FileTransactionJournal::open_with_image_recovery(journal_path, &image_path)?;
+        let journal = FileTransactionJournal::open_with_image_recovery(journal_path, &image_path)?;
         let recovered_metadata = std::fs::metadata(&image_path).map_err(image_io_error)?;
         if !recovered_metadata.is_file() || recovered_metadata.len() != metadata.len() {
             return Err(image_io_error(std::io::Error::new(
@@ -109,7 +108,10 @@ impl JournaledRawImage {
             }],
         };
 
-        if let Err(error) = self.journal.append_transaction(transaction_id, &transaction.writes) {
+        if let Err(error) = self
+            .journal
+            .append_transaction(transaction_id, &transaction.writes)
+        {
             *self
                 .poisoned
                 .lock()
@@ -209,8 +211,7 @@ mod tests {
         assert_eq!(scan.committed[0].writes[0].byte_offset, 128);
 
         // Reopening replays the same absolute write and remains idempotent.
-        let image =
-            JournaledRawImage::open(&files.image, &files.journal).expect("reopen image");
+        let image = JournaledRawImage::open(&files.image, &files.journal).expect("reopen image");
         let contents = fs::read(&files.image).expect("read recovered image");
         assert_eq!(&contents[128..136], b"rustdisk");
         drop(image);
@@ -220,17 +221,14 @@ mod tests {
     fn rejects_out_of_bounds_write_without_changing_image_or_journal() {
         let files = TempFiles::create();
         let original = fs::read(&files.image).expect("read original image");
-        let image =
-            JournaledRawImage::open(&files.image, &files.journal).expect("open image");
+        let image = JournaledRawImage::open(&files.image, &files.journal).expect("open image");
 
         assert!(matches!(
             image.write_bytes(1022, b"outside"),
             Err(TransactionError::ImageRangeOutOfBounds { .. })
         ));
         assert_eq!(fs::read(&files.image).expect("read image"), original);
-        assert!(fs::read(&files.journal)
-            .expect("read journal")
-            .is_empty());
+        assert!(fs::read(&files.journal).expect("read journal").is_empty());
     }
 
     #[test]
