@@ -58,13 +58,17 @@ impl ScsiResponse {
 /// SCSI command processor backed by one client's copy-on-write disk.
 pub struct ScsiTarget {
     disk: CowDisk,
+    last_sense: Option<ScsiSense>,
 }
 
 impl ScsiTarget {
     /// Creates a target around an already-open client disk.
     #[must_use]
     pub const fn new(disk: CowDisk) -> Self {
-        Self { disk }
+        Self {
+            disk,
+            last_sense: None,
+        }
     }
 
     /// Returns the number of logical blocks exposed by this target.
@@ -75,15 +79,21 @@ impl ScsiTarget {
 
     /// Executes a SCSI CDB and optional data-out payload.
     ///
-    /// Supported commands: TEST UNIT READY, INQUIRY (standard page), READ
-    /// CAPACITY(10), READ(10), WRITE(10), and SYNCHRONIZE CACHE(10).
-    /// Unsupported commands return CHECK CONDITION / ILLEGAL REQUEST.
+    /// Supported commands: TEST UNIT READY, INQUIRY (standard page), REQUEST
+    /// SENSE, READ CAPACITY(10/16), READ(10/16), WRITE(10/16), and
+    /// SYNCHRONIZE CACHE(10/16). Unsupported commands return CHECK CONDITION.
     pub fn execute(&mut self, cdb: &[u8], data_out: &[u8]) -> ScsiResponse {
         let Some(&opcode) = cdb.first() else {
-            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+            let response = ScsiResponse::check_condition(0x05, 0x24, 0x00);
+            self.last_sense = response.sense;
+            return response;
         };
 
-        match opcode {
+        if opcode == 0x03 {
+            return self.request_sense(cdb);
+        }
+
+        let response = match opcode {
             0x00 => {
                 if cdb.len() < 6 {
                     ScsiResponse::check_condition(0x05, 0x24, 0x00)
@@ -93,19 +103,48 @@ impl ScsiTarget {
             }
             0x12 => self.inquiry(cdb),
             0x25 => self.read_capacity_10(cdb),
+            0x9E => self.read_capacity_16(cdb),
             0x28 => self.read_10(cdb),
+            0x88 => self.read_16(cdb),
             0x2A => self.write_10(cdb, data_out),
-            0x35 => {
-                if cdb.len() < 10 {
+            0x8A => self.write_16(cdb, data_out),
+            0x35 | 0x91 => {
+                let required_length = if opcode == 0x35 { 10 } else { 16 };
+                if cdb.len() < required_length {
                     ScsiResponse::check_condition(0x05, 0x24, 0x00)
                 } else {
-                    // Every accepted write is already journal-committed and
-                    // synced before WRITE(10) returns.
+                    // Every accepted overlay block write is journal-committed
+                    // and synced before its WRITE command returns.
                     ScsiResponse::good(Vec::new())
                 }
             }
             _ => ScsiResponse::check_condition(0x05, 0x20, 0x00),
+        };
+
+        if response.status == ScsiStatus::CheckCondition {
+            self.last_sense = response.sense;
         }
+        response
+    }
+
+    fn request_sense(&mut self, cdb: &[u8]) -> ScsiResponse {
+        if cdb.len() < 6 {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        }
+
+        let sense = self.last_sense.take().unwrap_or(ScsiSense {
+            key: 0x00,
+            asc: 0x00,
+            ascq: 0x00,
+        });
+        let mut data = vec![0_u8; 18];
+        data[0] = 0x70;
+        data[2] = sense.key;
+        data[7] = 10;
+        data[12] = sense.asc;
+        data[13] = sense.ascq;
+        data.truncate(usize::from(cdb[4]).min(data.len()));
+        ScsiResponse::good(data)
     }
 
     fn inquiry(&self, cdb: &[u8]) -> ScsiResponse {
@@ -142,6 +181,46 @@ impl ScsiTarget {
         ScsiResponse::good(data)
     }
 
+    fn read_capacity_16(&self, cdb: &[u8]) -> ScsiResponse {
+        if cdb.len() < 16 || cdb[1] & 0x1F != 0x10 {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        }
+
+        let last_lba = self.disk.capacity_blocks().saturating_sub(1);
+        let block_size = self.disk.logical_block_size_bytes();
+        let mut data = vec![0_u8; 32];
+        data[0..8].copy_from_slice(&last_lba.to_be_bytes());
+        data[8..12].copy_from_slice(&block_size.to_be_bytes());
+        let allocation_length = u32::from_be_bytes([cdb[10], cdb[11], cdb[12], cdb[13]]) as usize;
+        data.truncate(allocation_length.min(data.len()));
+        ScsiResponse::good(data)
+    }
+
+    fn read_16(&self, cdb: &[u8]) -> ScsiResponse {
+        if cdb.len() < 16 {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        }
+        let lba = u64::from_be_bytes(cdb[2..10].try_into().expect("fixed-width LBA"));
+        let blocks = u64::from(u32::from_be_bytes(
+            cdb[10..14].try_into().expect("fixed-width transfer length"),
+        ));
+        self.read_blocks(lba, blocks)
+    }
+
+    fn read_blocks(&self, lba: u64, blocks: u64) -> ScsiResponse {
+        if blocks == 0 {
+            return ScsiResponse::good(Vec::new());
+        }
+        let Some(length) = transfer_length(blocks, self.disk.logical_block_size_bytes()) else {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        };
+        let mut data = vec![0_u8; length];
+        match self.disk.read_blocks(BlockRange::new(lba, blocks), &mut data) {
+            Ok(()) => ScsiResponse::good(data),
+            Err(error) => storage_error(error),
+        }
+    }
+
     fn read_10(&self, cdb: &[u8]) -> ScsiResponse {
         if cdb.len() < 10 {
             return ScsiResponse::check_condition(0x05, 0x24, 0x00);
@@ -149,25 +228,18 @@ impl ScsiTarget {
 
         let lba = u64::from(u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]]));
         let blocks = u64::from(u16::from_be_bytes([cdb[7], cdb[8]]));
-        if blocks == 0 {
-            return ScsiResponse::good(Vec::new());
-        }
+        self.read_blocks(lba, blocks)
+    }
 
-        let Some(length) = usize::try_from(blocks)
-            .ok()
-            .and_then(|count| count.checked_mul(self.disk.logical_block_size_bytes() as usize))
-        else {
+    fn write_16(&mut self, cdb: &[u8], data_out: &[u8]) -> ScsiResponse {
+        if cdb.len() < 16 {
             return ScsiResponse::check_condition(0x05, 0x24, 0x00);
-        };
-
-        let mut data = vec![0_u8; length];
-        match self
-            .disk
-            .read_blocks(BlockRange::new(lba, blocks), &mut data)
-        {
-            Ok(()) => ScsiResponse::good(data),
-            Err(error) => storage_error(error),
         }
+        let lba = u64::from_be_bytes(cdb[2..10].try_into().expect("fixed-width LBA"));
+        let blocks = u64::from(u32::from_be_bytes(
+            cdb[10..14].try_into().expect("fixed-width transfer length"),
+        ));
+        self.write_blocks(lba, blocks, data_out)
     }
 
     fn write_10(&mut self, cdb: &[u8], data_out: &[u8]) -> ScsiResponse {
@@ -177,6 +249,10 @@ impl ScsiTarget {
 
         let lba = u64::from(u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]]));
         let blocks = u64::from(u16::from_be_bytes([cdb[7], cdb[8]]));
+        self.write_blocks(lba, blocks, data_out)
+    }
+
+    fn write_blocks(&mut self, lba: u64, blocks: u64, data_out: &[u8]) -> ScsiResponse {
         if blocks == 0 {
             return if data_out.is_empty() {
                 ScsiResponse::good(Vec::new())
@@ -185,10 +261,7 @@ impl ScsiTarget {
             };
         }
 
-        let Some(expected_length) = usize::try_from(blocks)
-            .ok()
-            .and_then(|count| count.checked_mul(self.disk.logical_block_size_bytes() as usize))
-        else {
+        let Some(expected_length) = transfer_length(blocks, self.disk.logical_block_size_bytes()) else {
             return ScsiResponse::check_condition(0x05, 0x24, 0x00);
         };
         if data_out.len() != expected_length {
@@ -200,6 +273,12 @@ impl ScsiTarget {
             Err(error) => storage_error(error),
         }
     }
+}
+
+fn transfer_length(blocks: u64, block_size: u32) -> Option<usize> {
+    usize::try_from(blocks)
+        .ok()
+        .and_then(|count| count.checked_mul(block_size as usize))
 }
 
 fn storage_error(error: CowDiskError) -> ScsiResponse {
