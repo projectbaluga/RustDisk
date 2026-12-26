@@ -1,7 +1,8 @@
 //! Transaction-aware write-ahead journal framing and validation.
 //!
-//! This module defines the transaction protocol layer. It does not perform
-//! file I/O, replay image writes, or claim power-loss durability.
+//! This module implements the transaction protocol, file-backed journal,
+//! committed-write replay, and recovery entry point. A successful journal
+//! commit is synced before replay; recovery repeats absolute writes safely.
 
 use fs2::FileExt as Fs2FileExt;
 use std::collections::HashSet;
