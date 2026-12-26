@@ -1,0 +1,306 @@
+//! Per-client copy-on-write disks backed by an immutable shared base image.
+//!
+//! Each client owns a separate overlay image and transaction journal. Reads
+//! fall back to the base image for blocks that have never been written to the
+//! overlay. Overlay writes are full logical blocks and are journaled before
+//! becoming visible.
+
+use crate::transaction::scan_transactions;
+use crate::writable::JournaledRawImage;
+use crate::{RawImageError, ReadOnlyRawImage};
+use rustdisk_core::block::{BlockRange, GeometryError};
+use std::collections::HashSet;
+use std::error::Error;
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// Whether a client overlay survives closing the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayMode {
+    /// Keep overlay and journal files after the disk is closed.
+    Persistent,
+    /// Create new overlay files and remove them when the disk is closed.
+    Disposable,
+}
+
+/// Errors returned by a copy-on-write disk.
+#[derive(Debug)]
+pub enum CowDiskError {
+    /// Underlying image access failed.
+    Image(RawImageError),
+    /// Journal-backed overlay access failed.
+    Journal(crate::transaction::TransactionError),
+    /// Filesystem operation failed.
+    Io(io::Error),
+    /// Base image and overlay geometry do not match.
+    GeometryMismatch,
+    /// A write is not an exact number of logical blocks.
+    UnalignedWrite,
+    /// Requested block range is outside the disk.
+    RangeOutOfBounds,
+    /// Overlay or journal already exists in disposable mode.
+    DisposablePathExists,
+    /// Block size is zero or cannot be represented.
+    InvalidBlockSize,
+}
+
+impl fmt::Display for CowDiskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "copy-on-write disk error: {self:?}")
+    }
+}
+
+impl Error for CowDiskError {}
+
+impl From<RawImageError> for CowDiskError {
+    fn from(value: RawImageError) -> Self { Self::Image(value) }
+}
+
+impl From<crate::transaction::TransactionError> for CowDiskError {
+    fn from(value: crate::transaction::TransactionError) -> Self { Self::Journal(value) }
+}
+
+/// One client's virtual disk, layered over a shared read-only base image.
+pub struct CowDisk {
+    base: ReadOnlyRawImage,
+    overlay: Option<JournaledRawImage>,
+    overlay_path: PathBuf,
+    journal_path: PathBuf,
+    block_size: usize,
+    capacity_blocks: u64,
+    modified_blocks: HashSet<u64>,
+    mode: OverlayMode,
+}
+
+impl CowDisk {
+    /// Opens a client's COW disk. In persistent mode, missing overlay files
+    /// are initialized; in disposable mode, both paths must be new.
+    pub fn open(
+        base_path: impl AsRef<Path>,
+        overlay_path: impl AsRef<Path>,
+        journal_path: impl AsRef<Path>,
+        logical_block_size_bytes: u32,
+        mode: OverlayMode,
+    ) -> Result<Self, CowDiskError> {
+        let block_size = usize::try_from(logical_block_size_bytes)
+            .map_err(|_| CowDiskError::InvalidBlockSize)?;
+        if block_size == 0 { return Err(CowDiskError::InvalidBlockSize); }
+
+        let base = ReadOnlyRawImage::open(&base_path, logical_block_size_bytes)?;
+        let capacity_blocks = base.geometry().capacity_blocks();
+        let overlay_path = overlay_path.as_ref().to_path_buf();
+        let journal_path = journal_path.as_ref().to_path_buf();
+
+        if mode == OverlayMode::Disposable
+            && (overlay_path.exists() || journal_path.exists())
+        {
+            return Err(CowDiskError::DisposablePathExists);
+        }
+
+        if !overlay_path.exists() {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&overlay_path)?;
+            file.set_len(base.geometry().capacity_bytes())?;
+            file.sync_all()?;
+        }
+
+        let overlay_metadata = fs::metadata(&overlay_path)?;
+        if !overlay_metadata.is_file()
+            || overlay_metadata.len() != base.geometry().capacity_bytes()
+        {
+            return Err(CowDiskError::GeometryMismatch);
+        }
+
+        let overlay = JournaledRawImage::open(&overlay_path, &journal_path)?;
+        // The journal lock is now held. Reconstruct the block-presence map
+        // only from validated, committed transactions.
+        let journal_bytes = fs::read(&journal_path)?;
+        let scan = scan_transactions(&journal_bytes)?;
+        let mut modified_blocks = HashSet::new();
+        for transaction in scan.committed {
+            for write in transaction.writes {
+                if write.byte_offset % logical_block_size_bytes as u64 != 0
+                    || write.payload.len() != block_size
+                {
+                    return Err(CowDiskError::UnalignedWrite);
+                }
+                let block = write.byte_offset / logical_block_size_bytes as u64;
+                if block >= capacity_blocks { return Err(CowDiskError::RangeOutOfBounds); }
+                modified_blocks.insert(block);
+            }
+        }
+
+        Ok(Self {
+            base,
+            overlay: Some(overlay),
+            overlay_path,
+            journal_path,
+            block_size,
+            capacity_blocks,
+            modified_blocks,
+            mode,
+        })
+    }
+
+    /// Returns the virtual disk capacity in logical blocks.
+    #[must_use]
+    pub const fn capacity_blocks(&self) -> u64 { self.capacity_blocks }
+
+    /// Reads blocks from this client view, falling back to the shared base.
+    pub fn read_blocks(
+        &self,
+        range: BlockRange,
+        destination: &mut [u8],
+    ) -> Result<(), CowDiskError> {
+        let end = range.start().checked_add(range.count())
+            .ok_or(CowDiskError::RangeOutOfBounds)?;
+        if end > self.capacity_blocks { return Err(CowDiskError::RangeOutOfBounds); }
+        let expected = usize::try_from(range.count())
+            .ok()
+            .and_then(|count| count.checked_mul(self.block_size))
+            .ok_or(CowDiskError::RangeOutOfBounds)?;
+        if destination.len() != expected { return Err(CowDiskError::UnalignedWrite); }
+
+        for index in 0..range.count() {
+            let block = range.start() + index;
+            let offset = usize::try_from(index).map_err(|_| CowDiskError::RangeOutOfBounds)?
+                .checked_mul(self.block_size).ok_or(CowDiskError::RangeOutOfBounds)?;
+            let target = &mut destination[offset..offset + self.block_size];
+            if self.modified_blocks.contains(&block) {
+                self.overlay.as_ref().ok_or(CowDiskError::GeometryMismatch)?
+                    .read_bytes(block * self.block_size as u64, target)?;
+            } else {
+                self.base.read_blocks(BlockRange::new(block, 1), target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes one or more complete logical blocks to this client's overlay.
+    pub fn write_blocks(&mut self, start_block: u64, payload: &[u8]) -> Result<(), CowDiskError> {
+        if payload.is_empty() || payload.len() % self.block_size != 0 {
+            return Err(CowDiskError::UnalignedWrite);
+        }
+        let count = u64::try_from(payload.len() / self.block_size)
+            .map_err(|_| CowDiskError::RangeOutOfBounds)?;
+        let end = start_block.checked_add(count).ok_or(CowDiskError::RangeOutOfBounds)?;
+        if end > self.capacity_blocks { return Err(CowDiskError::RangeOutOfBounds); }
+
+        for index in 0..count {
+            let source_offset = usize::try_from(index).map_err(|_| CowDiskError::RangeOutOfBounds)?
+                .checked_mul(self.block_size).ok_or(CowDiskError::RangeOutOfBounds)?;
+            let block_payload = &payload[source_offset..source_offset + self.block_size];
+            let byte_offset = (start_block + index)
+                .checked_mul(self.block_size as u64).ok_or(CowDiskError::RangeOutOfBounds)?;
+            self.overlay.as_ref().ok_or(CowDiskError::GeometryMismatch)?
+                .write_bytes(byte_offset, block_payload)?;
+            self.modified_blocks.insert(start_block + index);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for CowDisk {
+    fn drop(&mut self) {
+        if self.mode == OverlayMode::Disposable {
+            // Release the journal lock before removing files (required on Windows).
+            drop(self.overlay.take());
+            let _ = fs::remove_file(&self.journal_path);
+            let _ = fs::remove_file(&self.overlay_path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CowDisk, OverlayMode};
+    use rustdisk_core::block::BlockRange;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct Files { base: PathBuf, overlay: PathBuf, journal: PathBuf }
+    impl Files {
+        fn new() -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let stem = format!("rustdisk-cow-{}-{id}", std::process::id());
+            let root = std::env::temp_dir();
+            let base = root.join(format!("{stem}.base"));
+            let overlay = root.join(format!("{stem}.overlay"));
+            let journal = root.join(format!("{stem}.journal"));
+            fs::write(&base, vec![0x31; 4096]).expect("create base");
+            Self { base, overlay, journal }
+        }
+    }
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.base);
+            let _ = fs::remove_file(&self.overlay);
+            let _ = fs::remove_file(&self.journal);
+        }
+    }
+
+    #[test]
+    fn reads_from_base_until_client_writes_overlay() {
+        let files = Files::new();
+        let mut disk = CowDisk::open(&files.base, &files.overlay, &files.journal, 512, OverlayMode::Persistent)
+            .expect("open COW disk");
+        let mut block = vec![0; 512];
+        disk.read_blocks(BlockRange::new(2, 1), &mut block).expect("base fallback");
+        assert_eq!(block, vec![0x31; 512]);
+
+        disk.write_blocks(2, &vec![0xA7; 512]).expect("write overlay");
+        disk.read_blocks(BlockRange::new(2, 1), &mut block).expect("read overlay");
+        assert_eq!(block, vec![0xA7; 512]);
+        disk.read_blocks(BlockRange::new(3, 1), &mut block).expect("unmodified base");
+        assert_eq!(block, vec![0x31; 512]);
+    }
+
+    #[test]
+    fn clients_have_independent_overlays_and_persistent_recovery() {
+        let files = Files::new();
+        {
+            let mut first = CowDisk::open(&files.base, &files.overlay, &files.journal, 512, OverlayMode::Persistent)
+                .expect("open first client");
+            first.write_blocks(1, &vec![0xE1; 512]).expect("write first client");
+        }
+
+        let second_overlay = files.overlay.with_extension("second");
+        let second_journal = files.journal.with_extension("second-journal");
+        {
+            let second = CowDisk::open(&files.base, &second_overlay, &second_journal, 512, OverlayMode::Persistent)
+                .expect("open second client");
+            let mut block = vec![0; 512];
+            second.read_blocks(BlockRange::new(1, 1), &mut block).expect("read second client");
+            assert_eq!(block, vec![0x31; 512]);
+        }
+        {
+            let recovered = CowDisk::open(&files.base, &files.overlay, &files.journal, 512, OverlayMode::Persistent)
+                .expect("recover first client");
+            let mut block = vec![0; 512];
+            recovered.read_blocks(BlockRange::new(1, 1), &mut block).expect("read recovered overlay");
+            assert_eq!(block, vec![0xE1; 512]);
+        }
+        let _ = fs::remove_file(second_overlay);
+        let _ = fs::remove_file(second_journal);
+    }
+
+    #[test]
+    fn disposable_overlay_is_removed_after_close() {
+        let files = Files::new();
+        {
+            let _disk = CowDisk::open(&files.base, &files.overlay, &files.journal, 512, OverlayMode::Disposable)
+                .expect("open disposable disk");
+            assert!(files.overlay.exists());
+            assert!(files.journal.exists());
+        }
+        assert!(!files.overlay.exists());
+        assert!(!files.journal.exists());
+    }
+}
