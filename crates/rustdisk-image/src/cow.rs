@@ -435,6 +435,42 @@ mod tests {
     }
 
     #[test]
+    fn malformed_recovery_write_is_rejected_before_overlay_mutation() {
+        let files = Files::new();
+        fs::write(&files.overlay, vec![0; 4096]).expect("create empty overlay");
+        {
+            let (journal, _) = crate::transaction::FileTransactionJournal::open(&files.journal)
+                .expect("open transaction journal");
+            journal
+                .append_transaction(
+                    9001,
+                    &[crate::transaction::TransactionWrite {
+                        byte_offset: 1,
+                        payload: vec![0xD4; 512],
+                    }],
+                )
+                .expect("append deliberately misaligned transaction");
+        }
+
+        assert!(matches!(
+            CowDisk::open(
+                &files.base,
+                &files.overlay,
+                &files.journal,
+                512,
+                OverlayMode::Persistent,
+            ),
+            Err(super::CowDiskError::Journal(
+                crate::transaction::TransactionError::InvalidRecordShape
+            ))
+        ));
+        assert_eq!(
+            fs::read(&files.overlay).expect("read untouched overlay"),
+            vec![0; 4096]
+        );
+    }
+
+    #[test]
     fn rejects_paths_that_alias_the_shared_base() {
         let files = Files::new();
         assert!(matches!(
