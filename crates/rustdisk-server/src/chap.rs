@@ -87,6 +87,12 @@ impl Clone for ChapSecret {
     }
 }
 
+impl ChapSecret {
+    pub(crate) const fn as_bytes(&self) -> &[u8; CHAP_SECRET_BYTES] {
+        &self.0
+    }
+}
+
 impl Drop for ChapSecret {
     fn drop(&mut self) {
         self.0.zeroize();
