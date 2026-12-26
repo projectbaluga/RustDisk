@@ -389,44 +389,9 @@ impl IncomingPduBuffer {
                 validate_data_out_pdu(&data_out, command, transfer_tag)?;
                 let header = data_out.header();
 
-                let exp_stat_sn = u32::from_be_bytes(
-                    header[28..32]
-                        .try_into()
-                        .map_err(|_| IscsiTcpError::InvalidDataOut)?,
-                );
-                if serial_number_is_after(exp_stat_sn, *stat_sn) {
-                    return Err(IscsiTcpError::InvalidStatSequence {
-                        maximum: *stat_sn,
-                        actual: exp_stat_sn,
-                    });
-                }
-
-                let actual_data_sn = u32::from_be_bytes(
-                    header[36..40]
-                        .try_into()
-                        .map_err(|_| IscsiTcpError::InvalidDataOut)?,
-                );
-                if actual_data_sn != data_sn {
-                    return Err(IscsiTcpError::InvalidDataOutSequence {
-                        expected: data_sn,
-                        actual: actual_data_sn,
-                    });
-                }
-
                 // output already includes every accepted Data-Out segment,
                 // so its current length is the absolute next command-buffer offset.
-                let expected_offset = output.len();
-                let actual_offset = u32::from_be_bytes(
-                    header[40..44]
-                        .try_into()
-                        .map_err(|_| IscsiTcpError::InvalidDataOut)?,
-                ) as usize;
-                if actual_offset != expected_offset {
-                    return Err(IscsiTcpError::InvalidDataOutOffset {
-                        expected: expected_offset,
-                        actual: actual_offset,
-                    });
-                }
+                validate_data_out_sequence(&data_out, *stat_sn, data_sn, output.len())?;
 
                 let segment_length = data_out.data_segment().len();
                 let remaining = burst_length - burst_received;
@@ -698,6 +663,52 @@ fn validate_data_out_pdu(
     {
         return Err(IscsiTcpError::InvalidDataOut);
     }
+    Ok(())
+}
+
+fn validate_data_out_sequence(
+    data_out: &IscsiPdu,
+    stat_sn: u32,
+    expected_data_sn: u32,
+    expected_offset: usize,
+) -> Result<(), IscsiTcpError> {
+    let header = data_out.header();
+    let exp_stat_sn = u32::from_be_bytes(
+        header[28..32]
+            .try_into()
+            .map_err(|_| IscsiTcpError::InvalidDataOut)?,
+    );
+    if serial_number_is_after(exp_stat_sn, stat_sn) {
+        return Err(IscsiTcpError::InvalidStatSequence {
+            maximum: stat_sn,
+            actual: exp_stat_sn,
+        });
+    }
+
+    let actual_data_sn = u32::from_be_bytes(
+        header[36..40]
+            .try_into()
+            .map_err(|_| IscsiTcpError::InvalidDataOut)?,
+    );
+    if actual_data_sn != expected_data_sn {
+        return Err(IscsiTcpError::InvalidDataOutSequence {
+            expected: expected_data_sn,
+            actual: actual_data_sn,
+        });
+    }
+
+    let actual_offset = u32::from_be_bytes(
+        header[40..44]
+            .try_into()
+            .map_err(|_| IscsiTcpError::InvalidDataOut)?,
+    ) as usize;
+    if actual_offset != expected_offset {
+        return Err(IscsiTcpError::InvalidDataOutOffset {
+            expected: expected_offset,
+            actual: actual_offset,
+        });
+    }
+
     Ok(())
 }
 
@@ -976,6 +987,48 @@ mod tests {
         assert!(matches!(
             super::validate_data_out_pdu(&data_out, &command, 9),
             Err(super::IscsiTcpError::InvalidDataOut)
+        ));
+    }
+
+    #[test]
+    fn data_out_sequence_validation_rejects_future_status_data_sequence_and_offset() {
+        let mut data_out = IscsiPdu::new(0x05);
+        data_out.header_mut()[28..32].copy_from_slice(&5_u32.to_be_bytes());
+        data_out.header_mut()[36..40].copy_from_slice(&2_u32.to_be_bytes());
+        data_out.header_mut()[40..44].copy_from_slice(&4096_u32.to_be_bytes());
+
+        assert_eq!(
+            super::validate_data_out_sequence(&data_out, 5, 2, 4096),
+            Ok(())
+        );
+
+        data_out.header_mut()[28..32].copy_from_slice(&6_u32.to_be_bytes());
+        assert!(matches!(
+            super::validate_data_out_sequence(&data_out, 5, 2, 4096),
+            Err(super::IscsiTcpError::InvalidStatSequence {
+                maximum: 5,
+                actual: 6,
+            })
+        ));
+
+        data_out.header_mut()[28..32].copy_from_slice(&5_u32.to_be_bytes());
+        data_out.header_mut()[36..40].copy_from_slice(&3_u32.to_be_bytes());
+        assert!(matches!(
+            super::validate_data_out_sequence(&data_out, 5, 2, 4096),
+            Err(super::IscsiTcpError::InvalidDataOutSequence {
+                expected: 2,
+                actual: 3,
+            })
+        ));
+
+        data_out.header_mut()[36..40].copy_from_slice(&2_u32.to_be_bytes());
+        data_out.header_mut()[40..44].copy_from_slice(&4097_u32.to_be_bytes());
+        assert!(matches!(
+            super::validate_data_out_sequence(&data_out, 5, 2, 4096),
+            Err(super::IscsiTcpError::InvalidDataOutOffset {
+                expected: 4096,
+                actual: 4097,
+            })
         ));
     }
 
