@@ -1121,7 +1121,7 @@ mod tests {
         read_command.header_mut()[28..32].copy_from_slice(&2_u32.to_be_bytes());
         let mut read_cdb = [0_u8; 16];
         read_cdb[0] = 0x28;
-        read_cdb[5] = 1023;
+        read_cdb[2..6].copy_from_slice(&1023_u32.to_be_bytes());
         read_cdb[8] = 1;
         read_command.header_mut()[32..48].copy_from_slice(&read_cdb);
         client
