@@ -88,6 +88,47 @@ impl LoopbackIscsiListener {
         }
     }
 
+    /// Runs the multi-client loopback service with CHAP authentication.
+    ///
+    /// The CHAP policy is cloned into each worker. Target creation occurs only
+    /// after that worker completes CHAP and operational login negotiation.
+    pub fn serve_forever_with_chap_registry(
+        &self,
+        policy: LoginPolicy,
+        authentication: ChapAuthConfig,
+        registry: Arc<crate::clients::ClientTargetRegistry>,
+    ) -> Result<(), IscsiTcpError> {
+        let active_sessions = Arc::new(ActiveSessionCounter::default());
+        loop {
+            let reservation = ActiveSessionGuard::acquire(Arc::clone(&active_sessions));
+            let (stream, _) = self.listener.accept()?;
+            let session_policy = policy.clone();
+            let session_authentication = authentication.clone();
+            let session_registry = Arc::clone(&registry);
+
+            std::thread::Builder::new()
+                .name("rustdisk-iscsi-chap-session".to_owned())
+                .spawn(move || {
+                    let _reservation = reservation;
+                    let result = serve_connection_with_chap_target_factory(
+                        stream,
+                        session_policy,
+                        session_authentication,
+                        move |initiator_name| {
+                            session_registry
+                                .open_target(initiator_name)
+                                .map_err(|error| {
+                                    IscsiTcpError::TargetInitialization(error.to_string())
+                                })
+                        },
+                    );
+                    if let Err(error) = result {
+                        eprintln!("RustDisk CHAP iSCSI session ended: {error}");
+                    }
+                })?;
+        }
+    }
+
     /// Accepts one client and opens the overlay configured for its InitiatorName.
     pub fn serve_next_with_registry(
         &self,
