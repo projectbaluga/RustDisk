@@ -646,6 +646,10 @@ fn encode_text_segment(parameters: &BTreeMap<String, String>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{LoginError, LoginPolicy, LoginSession, LoginStage};
+    use crate::chap::{
+        ChapAuthConfig, ChapCredentialStore, ChapError, ChapSecret, chap_md5_response,
+        decode_binary_value, encode_binary_value, verify_chap_response,
+    };
     use crate::iscsi::IscsiPdu;
     use std::collections::BTreeMap;
 
@@ -686,6 +690,67 @@ mod tests {
             result.insert(key.to_owned(), value.to_owned());
         }
         result
+    }
+
+    fn chap_session(
+        require_mutual: bool,
+    ) -> (LoginSession, ChapSecret, Option<ChapSecret>) {
+        let initiator_name = "iqn.1991-05.com.example:client0";
+        let target_name = "iqn.2026-01.local.rustdisk:target0";
+        let initiator_secret =
+            ChapSecret::from_bytes(b"initiator-secret").expect("16-byte initiator secret");
+        let target_secret = if require_mutual {
+            Some(ChapSecret::from_bytes(b"target--secret!!").expect("16-byte target secret"))
+        } else {
+            None
+        };
+        let mut credentials = ChapCredentialStore::new();
+        credentials
+            .insert(initiator_name, initiator_secret.clone())
+            .expect("provision initiator");
+        let config = ChapAuthConfig::new(
+            credentials,
+            target_name,
+            target_secret.clone(),
+            require_mutual,
+        )
+        .expect("valid CHAP config");
+        let session = LoginSession::new_with_chap(
+            LoginPolicy {
+                target_name: target_name.to_owned(),
+                max_recv_data_segment_length: 262_144,
+                allow_unauthenticated_loopback: false,
+            },
+            config,
+        )
+        .expect("create CHAP login session");
+        (session, initiator_secret, target_secret)
+    }
+
+    fn chap_start(session: &mut LoginSession) -> IscsiPdu {
+        let text = "InitiatorName=iqn.1991-05.com.example:client0\\0TargetName=iqn.2026-01.local.rustdisk:target0\\0SessionType=Normal\\0AuthMethod=CHAP\\0";
+        session
+            .handle_login_request(&request(0, 1, true, text))
+            .expect("CHAP method selection")
+    }
+
+    fn chap_target_challenge(session: &mut LoginSession) -> (u8, [u8; 16]) {
+        let response = session
+            .handle_login_request(&request(0, 0, false, "CHAP_A=5\\0"))
+            .expect("CHAP algorithm negotiation");
+        let parameters = response_parameters(&response);
+        assert_eq!(parameters.get("CHAP_A").map(String::as_str), Some("5"));
+        let identifier = parameters
+            .get("CHAP_I")
+            .expect("CHAP identifier")
+            .parse::<u8>()
+            .expect("decimal CHAP identifier");
+        let challenge = decode_binary_value(parameters.get("CHAP_C").expect("CHAP challenge"), 16)
+            .expect("valid challenge");
+        (
+            identifier,
+            challenge.try_into().expect("16-byte challenge"),
+        )
     }
 
     #[test]
@@ -862,6 +927,165 @@ mod tests {
         assert_eq!(
             session.handle_login_request(&request(0, 1, true, &text)),
             Err(LoginError::UnsupportedAuthentication)
+        );
+    }
+
+    #[test]
+    fn chap_exchange_authenticates_initiator_and_target_before_operational_stage() {
+        let (mut session, initiator_secret, target_secret) = chap_session(true);
+        let method_response = chap_start(&mut session);
+        assert_eq!(session.stage(), LoginStage::Security);
+        assert_eq!(method_response.header()[1] & 0x80, 0);
+        assert_eq!(
+            response_parameters(&method_response).get("AuthMethod").map(String::as_str),
+            Some("CHAP")
+        );
+
+        let (target_identifier, target_challenge) = chap_target_challenge(&mut session);
+        let initiator_response =
+            chap_md5_response(target_identifier, &initiator_secret, &target_challenge);
+        let mutual_identifier = 73_u8;
+        let mutual_challenge = [0xC3; 16];
+        let final_text = format!(
+            "CHAP_N=iqn.1991-05.com.example:client0\\0CHAP_R={}\\0CHAP_I={}\\0CHAP_C={}\\0",
+            encode_binary_value(&initiator_response),
+            mutual_identifier,
+            encode_binary_value(&mutual_challenge),
+        );
+        let final_response = session
+            .handle_login_request(&request(0, 1, true, &final_text))
+            .expect("authenticate initiator and respond to mutual challenge");
+
+        assert_eq!(session.stage(), LoginStage::Operational);
+        assert!(final_response.header()[1] & 0x80 != 0);
+        let parameters = response_parameters(&final_response);
+        assert_eq!(
+            parameters.get("CHAP_N").map(String::as_str),
+            Some("iqn.2026-01.local.rustdisk:target0")
+        );
+        let target_response = decode_binary_value(
+            parameters.get("CHAP_R").expect("target CHAP response"),
+            16,
+        )
+        .expect("valid target response");
+        let target_response: [u8; 16] = target_response.try_into().expect("response size");
+        assert!(verify_chap_response(
+            mutual_identifier,
+            target_secret.as_ref().expect("target secret"),
+            &mutual_challenge,
+            &target_response,
+        ));
+    }
+
+    #[test]
+    fn chap_one_way_authentication_is_supported_when_mutual_is_optional() {
+        let (mut session, initiator_secret, target_secret) = chap_session(false);
+        assert!(target_secret.is_none());
+        let method_response = chap_start(&mut session);
+        assert_eq!(response_parameters(&method_response).get("AuthMethod").unwrap(), "CHAP");
+        let (identifier, challenge) = chap_target_challenge(&mut session);
+        let response = chap_md5_response(identifier, &initiator_secret, &challenge);
+        let text = format!(
+            "CHAP_N=iqn.1991-05.com.example:client0\\0CHAP_R={}\\0",
+            encode_binary_value(&response)
+        );
+        let login_response = session
+            .handle_login_request(&request(0, 1, true, &text))
+            .expect("one-way CHAP authentication");
+        assert!(login_response.data_segment().is_empty());
+        assert_eq!(session.stage(), LoginStage::Operational);
+    }
+
+    #[test]
+    fn chap_rejects_wrong_secret_and_initiator_alias() {
+        let (mut wrong_secret_session, _secret, _) = chap_session(false);
+        chap_start(&mut wrong_secret_session);
+        let (identifier, challenge) = chap_target_challenge(&mut wrong_secret_session);
+        let wrong_secret =
+            ChapSecret::from_bytes(b"wrong-secret-123").expect("16-byte incorrect secret");
+        let wrong_response = chap_md5_response(identifier, &wrong_secret, &challenge);
+        let text = format!(
+            "CHAP_N=iqn.1991-05.com.example:client0\\0CHAP_R={}\\0",
+            encode_binary_value(&wrong_response)
+        );
+        assert_eq!(
+            wrong_secret_session.handle_login_request(&request(0, 1, true, &text)),
+            Err(LoginError::ChapAuthenticationFailed)
+        );
+        assert_eq!(wrong_secret_session.stage(), LoginStage::Security);
+
+        let (mut alias_session, secret, _) = chap_session(false);
+        chap_start(&mut alias_session);
+        let (identifier, challenge) = chap_target_challenge(&mut alias_session);
+        let response = chap_md5_response(identifier, &secret, &challenge);
+        let alias_text = format!(
+            "CHAP_N=iqn.other:unauthorized-alias\\0CHAP_R={}\\0",
+            encode_binary_value(&response)
+        );
+        assert_eq!(
+            alias_session.handle_login_request(&request(0, 1, true, &alias_text)),
+            Err(LoginError::ChapAuthenticationFailed)
+        );
+    }
+
+    #[test]
+    fn chap_requires_mutual_response_when_configured() {
+        let (mut session, secret, _) = chap_session(true);
+        chap_start(&mut session);
+        let (identifier, challenge) = chap_target_challenge(&mut session);
+        let response = chap_md5_response(identifier, &secret, &challenge);
+        let text = format!(
+            "CHAP_N=iqn.1991-05.com.example:client0\\0CHAP_R={}\\0",
+            encode_binary_value(&response)
+        );
+        assert_eq!(
+            session.handle_login_request(&request(0, 1, true, &text)),
+            Err(LoginError::ChapAuthenticationFailed)
+        );
+        assert_eq!(session.stage(), LoginStage::Security);
+    }
+
+    #[test]
+    fn chap_requires_algorithm_five() {
+        let (mut session, _, _) = chap_session(false);
+        chap_start(&mut session);
+        assert_eq!(
+            session.handle_login_request(&request(0, 0, false, "CHAP_A=7\\0")),
+            Err(LoginError::UnsupportedAuthentication)
+        );
+    }
+
+    #[test]
+    fn chap_config_requires_distinct_role_secrets() {
+        let mut credentials = ChapCredentialStore::new();
+        let shared = ChapSecret::from_bytes(b"shared-secret-123").expect("16-byte secret");
+        credentials
+            .insert("iqn.1991-05.com.example:client0", shared.clone())
+            .expect("insert initiator secret");
+        assert_eq!(
+            ChapAuthConfig::new(
+                credentials,
+                "iqn.2026-01.local.rustdisk:target0",
+                Some(shared),
+                false,
+            )
+            .err(),
+            Some(ChapError::SharedSecretBetweenRoles)
+        );
+    }
+
+    #[test]
+    fn chap_refuses_mutual_auth_without_a_target_secret() {
+        let credentials = ChapCredentialStore::new();
+        assert_eq!(
+            ChapAuthConfig::new(
+                credentials,
+                "iqn.2026-01.local.rustdisk:target0",
+                None,
+                true,
+            )
+            .err(),
+            Some(ChapError::MutualSecretRequired)
         );
     }
 
