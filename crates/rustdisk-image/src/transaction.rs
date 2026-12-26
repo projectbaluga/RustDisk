@@ -128,6 +128,11 @@ pub enum TransactionError {
     Poisoned,
     Locked,
     JournalTooLargeAfterAppend,
+    ImageRangeOutOfBounds {
+        byte_offset: u64,
+        byte_length: u64,
+        capacity_bytes: u64,
+    },
     Io {
         kind: std::io::ErrorKind,
         message: String,
@@ -509,6 +514,116 @@ impl FileTransactionJournal {
     }
 }
 
+/// Replays committed transactions into a raw image in journal order.
+///
+/// Each transaction is written using positional I/O and followed by a data
+/// sync. Replaying the same committed list again is safe: writes are absolute
+/// byte-range replacements, so recovery can restart from the first transaction
+/// after an interrupted replay. The image is exclusively locked for the whole
+/// operation. This function does not retire or checkpoint the journal.
+pub fn replay_committed_transactions(
+    image_path: impl AsRef<Path>,
+    transactions: &[CommittedTransaction],
+) -> Result<(), TransactionError> {
+    let mut image = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(image_path)
+        .map_err(transaction_io_error)?;
+
+    image.try_lock_exclusive().map_err(|error| {
+        let lock_contended = error.kind() == std::io::ErrorKind::WouldBlock || {
+            #[cfg(windows)]
+            {
+                error.raw_os_error() == Some(33)
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+        if lock_contended {
+            TransactionError::Locked
+        } else {
+            transaction_io_error(error)
+        }
+    })?;
+
+    let capacity_bytes = image.metadata().map_err(transaction_io_error)?.len();
+
+    // Validate every range before mutating the image. This prevents a malformed
+    // later transaction from leaving an otherwise valid prefix partially applied.
+    for transaction in transactions {
+        for write in &transaction.writes {
+            if write.payload.is_empty() {
+                return Err(TransactionError::InvalidRecordShape);
+            }
+            let byte_length =
+                u64::try_from(write.payload.len()).map_err(|_| TransactionError::LengthOverflow)?;
+            let end = write
+                .byte_offset
+                .checked_add(byte_length)
+                .ok_or(TransactionError::LengthOverflow)?;
+            if end > capacity_bytes {
+                return Err(TransactionError::ImageRangeOutOfBounds {
+                    byte_offset: write.byte_offset,
+                    byte_length,
+                    capacity_bytes,
+                });
+            }
+        }
+    }
+
+    for transaction in transactions {
+        for write in &transaction.writes {
+            write_all_at(&image, &write.payload, write.byte_offset)
+                .map_err(transaction_io_error)?;
+        }
+        image.sync_data().map_err(transaction_io_error)?;
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_at(file: &std::fs::File, buffer: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.write_at(buffer, offset)
+}
+
+#[cfg(windows)]
+fn write_at(file: &std::fs::File, buffer: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_write(buffer, offset)
+}
+
+fn write_all_at(
+    file: &std::fs::File,
+    mut buffer: &[u8],
+    mut offset: u64,
+) -> std::io::Result<()> {
+    while !buffer.is_empty() {
+        let written = write_at(file, buffer, offset)?;
+        if written == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "raw image write returned zero bytes",
+            ));
+        }
+        let advance = u64::try_from(written).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "write length cannot be represented as a file offset",
+            )
+        })?;
+        offset = offset.checked_add(advance).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "file offset overflowed")
+        })?;
+        buffer = &buffer[written..];
+    }
+    Ok(())
+}
+
 fn transaction_io_error(error: std::io::Error) -> TransactionError {
     TransactionError::Io {
         kind: error.kind(),
@@ -663,6 +778,74 @@ mod tests {
         assert_eq!(scan.pending_transaction_id, Some(42));
         assert_eq!(scan.pending_start_bytes, Some(0));
         assert!(scan.incomplete_tail);
+    }
+
+    #[test]
+    fn replay_applies_committed_writes_and_is_idempotent() {
+        use super::{CommittedTransaction, TransactionWrite, replay_committed_transactions};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rustdisk-replay-image-{}-{id}.img",
+            std::process::id()
+        ));
+        std::fs::write(&path, vec![0_u8; 8192]).expect("create image");
+
+        let transactions = vec![
+            CommittedTransaction {
+                transaction_id: 1,
+                writes: vec![TransactionWrite {
+                    byte_offset: 512,
+                    payload: b"first".to_vec(),
+                }],
+            },
+            CommittedTransaction {
+                transaction_id: 2,
+                writes: vec![TransactionWrite {
+                    byte_offset: 512,
+                    payload: b"later".to_vec(),
+                }],
+            },
+        ];
+
+        replay_committed_transactions(&path, &transactions).expect("first replay");
+        let once = std::fs::read(&path).expect("read image after replay");
+        assert_eq!(&once[512..517], b"later");
+
+        replay_committed_transactions(&path, &transactions).expect("repeat replay");
+        let twice = std::fs::read(&path).expect("read image after repeat replay");
+        assert_eq!(twice, once);
+
+        std::fs::remove_file(path).expect("remove image");
+    }
+
+    #[test]
+    fn replay_rejects_out_of_bounds_before_mutating_image() {
+        use super::{CommittedTransaction, TransactionWrite, replay_committed_transactions};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rustdisk-replay-bounds-{}-{id}.img",
+            std::process::id()
+        ));
+        let original = vec![0xA5_u8; 1024];
+        std::fs::write(&path, &original).expect("create image");
+        let transactions = vec![CommittedTransaction {
+            transaction_id: 3,
+            writes: vec![TransactionWrite {
+                byte_offset: 1020,
+                payload: b"too long".to_vec(),
+            }],
+        }];
+
+        assert!(matches!(
+            replay_committed_transactions(&path, &transactions),
+            Err(super::TransactionError::ImageRangeOutOfBounds { .. })
+        ));
+        assert_eq!(std::fs::read(&path).expect("read unchanged image"), original);
+        std::fs::remove_file(path).expect("remove image");
     }
 
     #[test]
