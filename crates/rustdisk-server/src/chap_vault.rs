@@ -506,4 +506,28 @@ mod tests {
         assert!(validate_identity("iqn.test\0bad", false).is_err());
         assert!(validate_identity(&"x".repeat(224), false).is_err());
     }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_vault_fails_closed_on_other_platforms() {
+        let vault = super::WindowsChapCredentialVault::new();
+        let secret = ChapSecret::from_bytes(b"0123456789abcdef").expect("secret");
+        assert_eq!(
+            vault.store_initiator_secret(
+                "iqn.2026-01.local.rustdisk:target0",
+                "iqn.1991-05.com.example:pc01",
+                &secret
+            ),
+            Err(ChapVaultError::UnsupportedPlatform)
+        );
+        assert_eq!(
+            vault
+                .load_initiator_secret(
+                    "iqn.2026-01.local.rustdisk:target0",
+                    "iqn.1991-05.com.example:pc01"
+                )
+                .err(),
+            Some(ChapVaultError::UnsupportedPlatform)
+        );
+    }
 }
