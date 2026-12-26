@@ -576,7 +576,7 @@ mod tests {
         let operational = login_request(
             1,
             3,
-            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0",
+            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0MaxRecvDataSegmentLength=512\0",
         );
         client
             .write_all(&operational.encode().expect("encode operational login"))
@@ -605,6 +605,29 @@ mod tests {
         assert_eq!(data_in.header()[0], 0x25);
         assert_eq!(data_in.header()[1] & 0x81, 0x81);
         assert_eq!(&data_in.data_segment()[8..16], b"RUSTDISK");
+
+        let mut multi_segment_read = IscsiPdu::new(0x01);
+        multi_segment_read.header_mut()[1] = 0xC0; // Final + read.
+        multi_segment_read.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
+        multi_segment_read.header_mut()[20..24].copy_from_slice(&4096_u32.to_be_bytes());
+        multi_segment_read.header_mut()[24..28].copy_from_slice(&12_u32.to_be_bytes());
+        let mut multi_segment_cdb = [0_u8; 16];
+        multi_segment_cdb[0] = 0x28;
+        multi_segment_cdb[8] = 8;
+        multi_segment_read.header_mut()[32..48].copy_from_slice(&multi_segment_cdb);
+        client
+            .write_all(&multi_segment_read.encode().expect("encode multi-segment read"))
+            .expect("send multi-segment read");
+        for data_sn in 0_u32..8 {
+            let segment = read_pdu(&mut client);
+            assert_eq!(segment.header()[0], 0x25);
+            assert_eq!(segment.data_segment().len(), 512);
+            assert_eq!(
+                u32::from_be_bytes(segment.header()[36..40].try_into().expect("DataSN")),
+                data_sn
+            );
+            assert_eq!(segment.header()[1] & 0x80 != 0, data_sn == 7);
+        }
 
         let mut write_command = IscsiPdu::new(0x01);
         write_command.header_mut()[1] = 0xA0; // Final + write.
