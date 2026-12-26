@@ -526,7 +526,10 @@ mod tests {
             .handle_login_request(&request)
             .expect("login CmdSN wraps");
         assert_eq!(session.stage(), LoginStage::Operational);
-        assert_eq!(session.initiator_name(), Some("iqn.1991-05.com.example:client0"));
+        assert_eq!(
+            session.initiator_name(),
+            Some("iqn.1991-05.com.example:client0")
+        );
         assert_eq!(session.next_cmd_sn(), 0);
     }
 
