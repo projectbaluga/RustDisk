@@ -6,7 +6,7 @@ RustDisk is an independent project to build a reliable, high-performance diskles
 
 RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, raw-image access, a journal-backed writable image primitive, and an initial per-client copy-on-write disk layer. Network serving, iSCSI, PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
+> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace now includes validated block geometry, raw-image access, journal-backed writes, per-client copy-on-write disks, and an initial SCSI command processor. The SCSI processor is not yet connected to an iSCSI transport. Network serving, PXE boot, Windows boot continuation, and production crash-consistency guarantees remain unimplemented or unproven.
 
 ## Product goals
 
@@ -62,12 +62,12 @@ An iPXE SAN login alone is not proof that Windows can complete an iSCSI boot. Th
 | PXE/DHCP/TFTP services | Not implemented |
 | iSCSI target | Not implemented |
 | Journal-backed writable raw-image API | Implemented; CI validation pending |
-| Per-client copy-on-write overlay | Initial implementation: immutable base reads, independent overlay+journal, persistent/disposable modes; CI validation pending |
+| Per-client copy-on-write overlay | Implemented prototype: immutable base reads, independent overlay+journal, persistent/disposable modes; Windows and Ubuntu CI passed |
 | Windows network boot | Not proven |
 | Dashboard/API | Not implemented |
 | Production security and performance validation | Not started |
 
-The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. The storage crate now includes a journal-backed writable raw-image API and an initial `CowDisk` layer. Each client can use a separate overlay and journal; reads fall back to the shared base until a block is written, and persistent overlays are reconstructed from committed journal records after reopening. Disposable overlays are removed when the disk handle closes. Multi-block COW writes are currently committed one block at a time, so they are not an all-or-nothing multi-block transaction. Journal checkpoint/retirement, comprehensive fault-injection testing, and production crash-consistency validation remain outstanding. Network services and client boot are not yet implemented.
+The server executable provides help/version output, read-only `inspect-image`, and `create-image` for creating a new aligned sparse raw image without overwriting an existing path. These commands are local image utilities; they do not start network services. The storage crate now includes a journal-backed writable raw-image API and an initial `CowDisk` layer. Each client can use a separate overlay and journal; reads fall back to the shared base until a block is written, and persistent overlays are reconstructed from validated recovery transactions after reopening. Disposable overlays are removed when the disk handle closes. Multi-block COW writes are currently committed one block at a time, so they are not an all-or-nothing multi-block transaction. The server library also contains an initial SCSI command processor for basic direct-access disk commands. It is not yet wired to an iSCSI PDU/session implementation. Journal checkpoint/retirement, comprehensive fault-injection testing, and production crash-consistency validation remain outstanding. Network services and client boot are not yet implemented.
 
 ## Documentation
 
@@ -92,7 +92,7 @@ The server executable provides help/version output, read-only `inspect-image`, a
 
 - rustdisk-core — shared domain types and validated block geometry.
 - rustdisk-image — raw-image access, journal-backed writes, committed-transaction replay, and per-client copy-on-write overlays.
-- rustdisk-server — local CLI for raw-image creation and inspection; no network services are started.
+- rustdisk-server — local CLI plus an initial SCSI command processor library; no network services are started.
 
 ## Workspace commands
 
