@@ -305,20 +305,19 @@ fn run(command: Command) -> Result<(), String> {
                     }
                 }
 
-                for journal_path in [&client.journal_path] {
-                    if journal_path.exists() {
-                        let metadata = std::fs::metadata(journal_path).map_err(|error| {
-                            format!(
-                                "could not inspect journal {}: {error}",
-                                journal_path.display()
-                            )
-                        })?;
-                        if !metadata.is_file() {
-                            return Err(format!(
-                                "journal {} must be a regular file",
-                                journal_path.display()
-                            ));
-                        }
+                let journal_path = &client.journal_path;
+                if journal_path.exists() {
+                    let metadata = std::fs::metadata(journal_path).map_err(|error| {
+                        format!(
+                            "could not inspect journal {}: {error}",
+                            journal_path.display()
+                        )
+                    })?;
+                    if !metadata.is_file() {
+                        return Err(format!(
+                            "journal {} must be a regular file",
+                            journal_path.display()
+                        ));
                     }
                 }
 
