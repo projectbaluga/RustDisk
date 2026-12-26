@@ -1031,7 +1031,7 @@ mod tests {
         let target = files.target();
         let policy = LoginPolicy {
             target_name: "iqn.2026-01.local.rustdisk:target0".to_owned(),
-            max_recv_data_segment_length: 256 * 1024,
+            max_recv_data_segment_length: 64 * 1024,
             allow_unauthenticated_loopback: true,
         };
 
@@ -1054,14 +1054,21 @@ mod tests {
         let operational = login_request(
             1,
             3,
-            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0MaxRecvDataSegmentLength=262144\0",
+            "HeaderDigest=None\0DataDigest=None\0MaxConnections=1\0ErrorRecoveryLevel=0\0MaxRecvDataSegmentLength=262144\0FirstBurstLength=32768\0MaxBurstLength=262144\0MaxOutstandingR2T=4\0",
         );
         client
             .write_all(&operational.encode().expect("encode operational login"))
             .expect("send operational login");
-        assert_eq!(read_pdu(&mut client).header()[0], 0x23);
+        let operational_response = read_pdu(&mut client);
+        assert_eq!(operational_response.header()[0], 0x23);
+        let negotiated = std::str::from_utf8(operational_response.data_segment())
+            .expect("UTF-8 operational response");
+        assert!(negotiated.contains("FirstBurstLength=32768\0"));
+        assert!(negotiated.contains("MaxBurstLength=262144\0"));
+        assert!(negotiated.contains("MaxOutstandingR2T=1\0"));
 
         let transfer_bytes = 512 * 1024;
+        let immediate_bytes = 32 * 1024;
         let mut write_command = IscsiPdu::new(0x01);
         write_command.header_mut()[1] = 0xA0; // Final + write.
         write_command.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
@@ -1071,11 +1078,21 @@ mod tests {
         write_cdb[0] = 0x2A;
         write_cdb[7..9].copy_from_slice(&1024_u16.to_be_bytes());
         write_command.header_mut()[32..48].copy_from_slice(&write_cdb);
+        write_command.set_data_segment(vec![0xA1; immediate_bytes]);
         client
             .write_all(&write_command.encode().expect("encode WRITE command"))
             .expect("send WRITE command");
 
-        for (r2t_sn, buffer_offset, transfer_tag) in [(0_u32, 0_u32, 1_u32), (1, 262_144, 2)] {
+        let burst_specs = [
+            (0_u32, immediate_bytes as u32, 1_u32, 256 * 1024_usize),
+            (
+                1,
+                (immediate_bytes + 256 * 1024) as u32,
+                2,
+                transfer_bytes - immediate_bytes - 256 * 1024,
+            ),
+        ];
+        for (r2t_sn, buffer_offset, transfer_tag, desired_length) in burst_specs {
             let r2t = read_pdu(&mut client);
             assert_eq!(r2t.header()[0] & 0x3F, 0x31);
             assert_eq!(
@@ -1101,20 +1118,30 @@ mod tests {
                         .try_into()
                         .expect("DesiredDataTransferLength")
                 ),
-                256 * 1024
+                desired_length as u32
             );
 
-            let mut data_out = IscsiPdu::new(0x05);
-            data_out.header_mut()[1] = 0x80; // Final Data-Out for this R2T.
-            data_out.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
-            data_out.header_mut()[20..24].copy_from_slice(&transfer_tag.to_be_bytes());
-            data_out.header_mut()[28..32].copy_from_slice(&1_u32.to_be_bytes());
-            data_out.header_mut()[36..40].copy_from_slice(&0_u32.to_be_bytes());
-            data_out.header_mut()[40..44].copy_from_slice(&buffer_offset.to_be_bytes());
-            data_out.set_data_segment(vec![0xB7; 256 * 1024]);
-            client
-                .write_all(&data_out.encode().expect("encode Data-Out"))
-                .expect("send Data-Out");
+            let mut sent = 0_usize;
+            let mut data_sn = 0_u32;
+            while sent < desired_length {
+                let segment_length = (desired_length - sent).min(64 * 1024);
+                let final_segment = sent + segment_length == desired_length;
+                let mut data_out = IscsiPdu::new(0x05);
+                data_out.header_mut()[1] = if final_segment { 0x80 } else { 0x00 };
+                data_out.header_mut()[16..20].copy_from_slice(&11_u32.to_be_bytes());
+                data_out.header_mut()[20..24].copy_from_slice(&transfer_tag.to_be_bytes());
+                data_out.header_mut()[28..32].copy_from_slice(&1_u32.to_be_bytes());
+                data_out.header_mut()[36..40].copy_from_slice(&data_sn.to_be_bytes());
+                data_out.header_mut()[40..44].copy_from_slice(
+                    &(buffer_offset + sent as u32).to_be_bytes(),
+                );
+                data_out.set_data_segment(vec![0xB7; segment_length]);
+                client
+                    .write_all(&data_out.encode().expect("encode Data-Out"))
+                    .expect("send Data-Out");
+                sent += segment_length;
+                data_sn = data_sn.wrapping_add(1);
+            }
         }
 
         let write_response = read_pdu(&mut client);
@@ -1129,28 +1156,45 @@ mod tests {
             1
         );
 
-        let mut read_command = IscsiPdu::new(0x01);
-        read_command.header_mut()[1] = 0xC0; // Final + read.
-        read_command.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
-        read_command.header_mut()[20..24].copy_from_slice(&512_u32.to_be_bytes());
-        read_command.header_mut()[24..28].copy_from_slice(&12_u32.to_be_bytes());
-        read_command.header_mut()[28..32].copy_from_slice(&2_u32.to_be_bytes());
-        let mut read_cdb = [0_u8; 16];
-        read_cdb[0] = 0x28;
-        read_cdb[2..6].copy_from_slice(&1023_u32.to_be_bytes());
-        read_cdb[8] = 1;
-        read_command.header_mut()[32..48].copy_from_slice(&read_cdb);
+        let mut read_immediate = IscsiPdu::new(0x01);
+        read_immediate.header_mut()[1] = 0xC0; // Final + read.
+        read_immediate.header_mut()[16..20].copy_from_slice(&12_u32.to_be_bytes());
+        read_immediate.header_mut()[20..24].copy_from_slice(&512_u32.to_be_bytes());
+        read_immediate.header_mut()[24..28].copy_from_slice(&12_u32.to_be_bytes());
+        read_immediate.header_mut()[28..32].copy_from_slice(&2_u32.to_be_bytes());
+        let mut first_block_cdb = [0_u8; 16];
+        first_block_cdb[0] = 0x28;
+        first_block_cdb[8] = 1;
+        read_immediate.header_mut()[32..48].copy_from_slice(&first_block_cdb);
         client
-            .write_all(&read_command.encode().expect("encode READ command"))
-            .expect("send READ command");
-        let read_response = read_pdu(&mut client);
-        assert_eq!(read_response.header()[0] & 0x3F, 0x25);
-        assert_eq!(read_response.data_segment(), vec![0xB7; 512]);
+            .write_all(&read_immediate.encode().expect("encode immediate-data READ"))
+            .expect("send immediate-data READ");
+        let immediate_read_response = read_pdu(&mut client);
+        assert_eq!(immediate_read_response.header()[0] & 0x3F, 0x25);
+        assert_eq!(immediate_read_response.data_segment(), vec![0xA1; 512]);
+
+        let mut read_last = IscsiPdu::new(0x01);
+        read_last.header_mut()[1] = 0xC0; // Final + read.
+        read_last.header_mut()[16..20].copy_from_slice(&13_u32.to_be_bytes());
+        read_last.header_mut()[20..24].copy_from_slice(&512_u32.to_be_bytes());
+        read_last.header_mut()[24..28].copy_from_slice(&13_u32.to_be_bytes());
+        read_last.header_mut()[28..32].copy_from_slice(&3_u32.to_be_bytes());
+        let mut last_block_cdb = [0_u8; 16];
+        last_block_cdb[0] = 0x28;
+        last_block_cdb[2..6].copy_from_slice(&1023_u32.to_be_bytes());
+        last_block_cdb[8] = 1;
+        read_last.header_mut()[32..48].copy_from_slice(&last_block_cdb);
+        client
+            .write_all(&read_last.encode().expect("encode R2T-data READ"))
+            .expect("send R2T-data READ");
+        let last_read_response = read_pdu(&mut client);
+        assert_eq!(last_read_response.header()[0] & 0x3F, 0x25);
+        assert_eq!(last_read_response.data_segment(), vec![0xB7; 512]);
 
         let mut logout = IscsiPdu::new(0x06);
-        logout.header_mut()[16..20].copy_from_slice(&13_u32.to_be_bytes());
-        logout.header_mut()[24..28].copy_from_slice(&13_u32.to_be_bytes());
-        logout.header_mut()[28..32].copy_from_slice(&3_u32.to_be_bytes());
+        logout.header_mut()[16..20].copy_from_slice(&14_u32.to_be_bytes());
+        logout.header_mut()[24..28].copy_from_slice(&14_u32.to_be_bytes());
+        logout.header_mut()[28..32].copy_from_slice(&4_u32.to_be_bytes());
         client
             .write_all(&logout.encode().expect("encode logout"))
             .expect("send logout");
@@ -1162,7 +1206,7 @@ mod tests {
             .expect("serve connection");
     }
 
-    #[test]
+        #[test]
     fn loopback_server_completes_login_and_scsi_inquiry() {
         let files = Files::new();
         let listener = LoopbackIscsiListener::bind(0).expect("bind loopback listener");
