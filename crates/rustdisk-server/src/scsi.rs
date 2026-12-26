@@ -1,0 +1,336 @@
+//! Minimal SCSI command processing for a single RustDisk logical unit.
+//!
+//! This module implements the command semantics needed by an initial block
+//! target prototype. It is not an iSCSI transport or a complete SCSI device.
+
+use rustdisk_core::block::BlockRange;
+use rustdisk_image::cow::{CowDisk, CowDiskError};
+
+/// SCSI status returned for one command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScsiStatus {
+    /// Command completed successfully.
+    Good,
+    /// Command failed and includes sense data.
+    CheckCondition,
+}
+
+/// Fixed-format sense information for a failed command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScsiSense {
+    /// Sense key.
+    pub key: u8,
+    /// Additional sense code.
+    pub asc: u8,
+    /// Additional sense code qualifier.
+    pub ascq: u8,
+}
+
+/// Result of executing one SCSI command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScsiResponse {
+    /// SCSI status byte semantics.
+    pub status: ScsiStatus,
+    /// Data returned by the target for successful data-in commands.
+    pub data: Vec<u8>,
+    /// Sense data when status is CheckCondition.
+    pub sense: Option<ScsiSense>,
+}
+
+impl ScsiResponse {
+    fn good(data: Vec<u8>) -> Self {
+        Self { status: ScsiStatus::Good, data, sense: None }
+    }
+
+    fn check_condition(key: u8, asc: u8, ascq: u8) -> Self {
+        Self {
+            status: ScsiStatus::CheckCondition,
+            data: Vec::new(),
+            sense: Some(ScsiSense { key, asc, ascq }),
+        }
+    }
+}
+
+/// SCSI command processor backed by one client's copy-on-write disk.
+pub struct ScsiTarget {
+    disk: CowDisk,
+}
+
+impl ScsiTarget {
+    /// Creates a target around an already-open client disk.
+    #[must_use]
+    pub const fn new(disk: CowDisk) -> Self {
+        Self { disk }
+    }
+
+    /// Returns the number of logical blocks exposed by this target.
+    #[must_use]
+    pub const fn capacity_blocks(&self) -> u64 {
+        self.disk.capacity_blocks()
+    }
+
+    /// Executes a SCSI CDB and optional data-out payload.
+    ///
+    /// Supported commands: TEST UNIT READY, INQUIRY (standard page), READ
+    /// CAPACITY(10), READ(10), WRITE(10), and SYNCHRONIZE CACHE(10).
+    /// Unsupported commands return CHECK CONDITION / ILLEGAL REQUEST.
+    pub fn execute(&mut self, cdb: &[u8], data_out: &[u8]) -> ScsiResponse {
+        let Some(&opcode) = cdb.first() else {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        };
+
+        match opcode {
+            0x00 => {
+                if cdb.len() < 6 {
+                    ScsiResponse::check_condition(0x05, 0x24, 0x00)
+                } else {
+                    ScsiResponse::good(Vec::new())
+                }
+            }
+            0x12 => self.inquiry(cdb),
+            0x25 => self.read_capacity_10(cdb),
+            0x28 => self.read_10(cdb),
+            0x2A => self.write_10(cdb, data_out),
+            0x35 => {
+                if cdb.len() < 10 {
+                    ScsiResponse::check_condition(0x05, 0x24, 0x00)
+                } else {
+                    // Every accepted write is already journal-committed and
+                    // synced before WRITE(10) returns.
+                    ScsiResponse::good(Vec::new())
+                }
+            }
+            _ => ScsiResponse::check_condition(0x05, 0x20, 0x00),
+        }
+    }
+
+    fn inquiry(&self, cdb: &[u8]) -> ScsiResponse {
+        if cdb.len() < 6 || cdb[1] & 0x01 != 0 || cdb[2] != 0 {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        }
+
+        let mut data = vec![0_u8; 36];
+        data[0] = 0x00; // Direct-access block device.
+        data[2] = 0x06; // SPC-4 compatible response data.
+        data[3] = 0x02; // Response data format.
+        data[4] = 31; // Additional length.
+        data[7] = 0x02; // Command queueing capability.
+        data[8..16].copy_from_slice(b"RUSTDISK");
+        data[16..32].copy_from_slice(b"VIRTUAL DISK    ");
+        data[32..36].copy_from_slice(b"0001");
+
+        let allocation_length = usize::from(cdb[4]);
+        data.truncate(allocation_length.min(data.len()));
+        ScsiResponse::good(data)
+    }
+
+    fn read_capacity_10(&self, cdb: &[u8]) -> ScsiResponse {
+        if cdb.len() < 10 {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        }
+
+        let last_lba = self.disk.capacity_blocks().saturating_sub(1);
+        let last_lba = u32::try_from(last_lba).unwrap_or(u32::MAX);
+        let block_size = self.disk.logical_block_size_bytes();
+        let mut data = Vec::with_capacity(8);
+        data.extend_from_slice(&last_lba.to_be_bytes());
+        data.extend_from_slice(&block_size.to_be_bytes());
+        ScsiResponse::good(data)
+    }
+
+    fn read_10(&self, cdb: &[u8]) -> ScsiResponse {
+        if cdb.len() < 10 {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        }
+
+        let lba = u64::from(u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]]));
+        let blocks = u64::from(u16::from_be_bytes([cdb[7], cdb[8]]));
+        if blocks == 0 {
+            return ScsiResponse::good(Vec::new());
+        }
+
+        let Some(length) = usize::try_from(blocks)
+            .ok()
+            .and_then(|count| count.checked_mul(self.disk.logical_block_size_bytes() as usize))
+        else {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        };
+
+        let mut data = vec![0_u8; length];
+        match self.disk.read_blocks(BlockRange::new(lba, blocks), &mut data) {
+            Ok(()) => ScsiResponse::good(data),
+            Err(error) => storage_error(error),
+        }
+    }
+
+    fn write_10(&mut self, cdb: &[u8], data_out: &[u8]) -> ScsiResponse {
+        if cdb.len() < 10 {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        }
+
+        let lba = u64::from(u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]]));
+        let blocks = u64::from(u16::from_be_bytes([cdb[7], cdb[8]]));
+        if blocks == 0 {
+            return if data_out.is_empty() {
+                ScsiResponse::good(Vec::new())
+            } else {
+                ScsiResponse::check_condition(0x05, 0x1A, 0x00)
+            };
+        }
+
+        let Some(expected_length) = usize::try_from(blocks)
+            .ok()
+            .and_then(|count| count.checked_mul(self.disk.logical_block_size_bytes() as usize))
+        else {
+            return ScsiResponse::check_condition(0x05, 0x24, 0x00);
+        };
+        if data_out.len() != expected_length {
+            return ScsiResponse::check_condition(0x05, 0x1A, 0x00);
+        }
+
+        match self.disk.write_blocks(lba, data_out) {
+            Ok(()) => ScsiResponse::good(Vec::new()),
+            Err(error) => storage_error(error),
+        }
+    }
+}
+
+fn storage_error(error: CowDiskError) -> ScsiResponse {
+    match error {
+        CowDiskError::RangeOutOfBounds => ScsiResponse::check_condition(0x05, 0x21, 0x00),
+        CowDiskError::UnalignedWrite | CowDiskError::BufferLengthMismatch { .. } => {
+            ScsiResponse::check_condition(0x05, 0x1A, 0x00)
+        }
+        CowDiskError::InvalidBlockSize | CowDiskError::AliasedPaths => {
+            ScsiResponse::check_condition(0x05, 0x24, 0x00)
+        }
+        CowDiskError::Image(_)
+        | CowDiskError::Journal(_)
+        | CowDiskError::Io(_)
+        | CowDiskError::GeometryMismatch
+        | CowDiskError::DisposablePathExists => {
+            ScsiResponse::check_condition(0x03, 0x11, 0x00)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScsiStatus, ScsiTarget};
+    use rustdisk_image::cow::{CowDisk, OverlayMode};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct DiskFiles {
+        base: PathBuf,
+        overlay: PathBuf,
+        journal: PathBuf,
+    }
+
+    impl DiskFiles {
+        fn new() -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let stem = format!("rustdisk-scsi-{}-{id}", std::process::id());
+            let root = std::env::temp_dir();
+            let base = root.join(format!("{stem}.base"));
+            let overlay = root.join(format!("{stem}.overlay"));
+            let journal = root.join(format!("{stem}.journal"));
+            fs::write(&base, vec![0x44; 4096]).expect("create base image");
+            Self { base, overlay, journal }
+        }
+
+        fn target(&self) -> ScsiTarget {
+            let disk = CowDisk::open(
+                &self.base,
+                &self.overlay,
+                &self.journal,
+                512,
+                OverlayMode::Persistent,
+            )
+            .expect("open COW disk");
+            ScsiTarget::new(disk)
+        }
+    }
+
+    impl Drop for DiskFiles {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.base);
+            let _ = fs::remove_file(&self.overlay);
+            let _ = fs::remove_file(&self.journal);
+        }
+    }
+
+    fn cdb10(opcode: u8, lba: u32, blocks: u16) -> [u8; 10] {
+        let mut cdb = [0_u8; 10];
+        cdb[0] = opcode;
+        cdb[2..6].copy_from_slice(&lba.to_be_bytes());
+        cdb[7..9].copy_from_slice(&blocks.to_be_bytes());
+        cdb
+    }
+
+    #[test]
+    fn inquiry_returns_stable_rustdisk_identity() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let cdb = [0x12, 0, 0, 0, 36, 0];
+        let response = target.execute(&cdb, &[]);
+        assert_eq!(response.status, ScsiStatus::Good);
+        assert_eq!(&response.data[8..16], b"RUSTDISK");
+        assert_eq!(&response.data[16..32], b"VIRTUAL DISK    ");
+    }
+
+    #[test]
+    fn read_capacity_reports_last_lba_and_block_size() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let response = target.execute(&[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[]);
+        assert_eq!(response.status, ScsiStatus::Good);
+        assert_eq!(u32::from_be_bytes(response.data[0..4].try_into().unwrap()), 7);
+        assert_eq!(u32::from_be_bytes(response.data[4..8].try_into().unwrap()), 512);
+    }
+
+    #[test]
+    fn write_then_read_uses_the_client_overlay() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let write = cdb10(0x2A, 3, 1);
+        let response = target.execute(&write, &vec![0xA9; 512]);
+        assert_eq!(response.status, ScsiStatus::Good);
+
+        let read = cdb10(0x28, 3, 1);
+        let response = target.execute(&read, &[]);
+        assert_eq!(response.status, ScsiStatus::Good);
+        assert_eq!(response.data, vec![0xA9; 512]);
+        assert_eq!(fs::read(&files.base).expect("read base"), vec![0x44; 4096]);
+    }
+
+    #[test]
+    fn out_of_range_read_returns_check_condition() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let response = target.execute(&cdb10(0x28, 8, 1), &[]);
+        assert_eq!(response.status, ScsiStatus::CheckCondition);
+        assert_eq!(response.sense.expect("sense").asc, 0x21);
+    }
+
+    #[test]
+    fn write_rejects_a_mismatched_data_out_length() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let response = target.execute(&cdb10(0x2A, 0, 1), &[0xAA; 511]);
+        assert_eq!(response.status, ScsiStatus::CheckCondition);
+        assert_eq!(response.sense.expect("sense").asc, 0x1A);
+    }
+
+    #[test]
+    fn unsupported_commands_return_illegal_request() {
+        let files = DiskFiles::new();
+        let mut target = files.target();
+        let response = target.execute(&[0xFF, 0, 0, 0, 0, 0], &[]);
+        assert_eq!(response.status, ScsiStatus::CheckCondition);
+        assert_eq!(response.sense.expect("sense").key, 0x05);
+    }
+}
