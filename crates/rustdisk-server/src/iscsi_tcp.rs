@@ -184,22 +184,15 @@ where
     stream.set_nodelay(true)?;
     let maximum_data_segment_length = policy.max_recv_data_segment_length as usize;
     let mut login = LoginSession::new(policy)?;
-    let mut decoder = IscsiStreamDecoder::new(maximum_data_segment_length)?;
+    let mut incoming_pdus = IncomingPduBuffer::new(maximum_data_segment_length)?;
     let mut stat_sn = 0_u32;
     let mut expected_cmd_sn = 0_u32;
     let mut target: Option<ScsiTarget> = None;
     let mut target_factory = Some(target_factory);
     let mut next_transfer_tag = 1_u32;
-    let mut pending_pdus = VecDeque::new();
-    let mut read_buffer = [0_u8; READ_BUFFER_BYTES];
 
     loop {
-        let Some(pdu) = read_next_pdu(
-            &mut stream,
-            &mut decoder,
-            &mut pending_pdus,
-            &mut read_buffer,
-        )?
+        let Some(pdu) = incoming_pdus.read_next(&mut stream)?
         else {
             return Ok(());
         };
@@ -239,11 +232,8 @@ where
                     && immediate_length <= MAX_FIRST_BURST_LENGTH
                     && immediate_length < expected_length
                 {
-                    data_out = receive_scsi_write_data(
+                    data_out = incoming_pdus.receive_scsi_write_data(
                         &mut stream,
-                        &mut decoder,
-                        &mut pending_pdus,
-                        &mut read_buffer,
                         &pdu,
                         expected_length,
                         &mut stat_sn,
@@ -297,149 +287,160 @@ where
         }
     }
 }
-fn read_next_pdu(
-    stream: &mut TcpStream,
-    decoder: &mut IscsiStreamDecoder,
-    pending_pdus: &mut VecDeque<IscsiPdu>,
-    read_buffer: &mut [u8; READ_BUFFER_BYTES],
-) -> Result<Option<IscsiPdu>, IscsiTcpError> {
-    while pending_pdus.is_empty() {
-        let read = stream.read(read_buffer)?;
-        if read == 0 {
-            return Ok(None);
-        }
-        pending_pdus.extend(decoder.push(&read_buffer[..read])?);
-    }
-    Ok(pending_pdus.pop_front())
+struct IncomingPduBuffer {
+    decoder: IscsiStreamDecoder,
+    pending_pdus: VecDeque<IscsiPdu>,
+    read_buffer: [u8; READ_BUFFER_BYTES],
 }
 
-fn receive_scsi_write_data(
-    stream: &mut TcpStream,
-    decoder: &mut IscsiStreamDecoder,
-    pending_pdus: &mut VecDeque<IscsiPdu>,
-    read_buffer: &mut [u8; READ_BUFFER_BYTES],
-    command: &IscsiPdu,
-    expected_length: usize,
-    stat_sn: &mut u32,
-    next_cmd_sn: u32,
-    next_transfer_tag: &mut u32,
-) -> Result<Vec<u8>, IscsiTcpError> {
-    if expected_length > MAX_SCSI_TRANSFER_BYTES
-        || command.data_segment().len() > MAX_FIRST_BURST_LENGTH
-        || command.data_segment().len() > expected_length
-    {
-        return Err(IscsiTcpError::InvalidScsiCommand);
+impl IncomingPduBuffer {
+    fn new(maximum_data_segment_length: usize) -> Result<Self, IscsiTcpError> {
+        Ok(Self {
+            decoder: IscsiStreamDecoder::new(maximum_data_segment_length)?,
+            pending_pdus: VecDeque::new(),
+            read_buffer: [0_u8; READ_BUFFER_BYTES],
+        })
     }
 
-    let mut output = Vec::with_capacity(expected_length);
-    output.extend_from_slice(command.data_segment());
-    let mut r2t_sn = 0_u32;
-
-    while output.len() < expected_length {
-        let burst_length = (expected_length - output.len()).min(MAX_BURST_LENGTH);
-        let transfer_tag = *next_transfer_tag;
-        *next_transfer_tag = next_transfer_tag.wrapping_add(1);
-        if *next_transfer_tag == u32::MAX {
-            *next_transfer_tag = 0;
+    fn read_next(&mut self, stream: &mut TcpStream) -> Result<Option<IscsiPdu>, IscsiTcpError> {
+        while self.pending_pdus.is_empty() {
+            let read = stream.read(&mut self.read_buffer)?;
+            if read == 0 {
+                return Ok(None);
+            }
+            self.pending_pdus
+                .extend(self.decoder.push(&self.read_buffer[..read])?);
         }
-
-        let mut r2t = IscsiPdu::new(0x31); // Ready To Transfer.
-        r2t.header_mut()[1] = 0x80;
-        r2t.header_mut()[8..16].copy_from_slice(&command.header()[8..16]);
-        r2t.header_mut()[16..20].copy_from_slice(&command.header()[16..20]);
-        r2t.header_mut()[20..24].copy_from_slice(&transfer_tag.to_be_bytes());
-        r2t.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
-        r2t.header_mut()[28..32].copy_from_slice(&next_cmd_sn.to_be_bytes());
-        r2t.header_mut()[32..36].copy_from_slice(&next_cmd_sn.to_be_bytes());
-        r2t.header_mut()[36..40].copy_from_slice(&r2t_sn.to_be_bytes());
-        r2t.header_mut()[40..44].copy_from_slice(
-            &u32::try_from(output.len())
-                .map_err(|_| IscsiTcpError::SequenceOverflow)?
-                .to_be_bytes(),
-        );
-        r2t.header_mut()[44..48].copy_from_slice(
-            &u32::try_from(burst_length)
-                .map_err(|_| IscsiTcpError::SequenceOverflow)?
-                .to_be_bytes(),
-        );
-        // RFC 7143 Section 11.8.3: R2T carries the next StatSN but does
-        // not advance the connection's StatSN.
-        stream.write_all(&r2t.encode()?)?;
-
-        let mut burst_received = 0_usize;
-        let mut data_sn = 0_u32;
-        while burst_received < burst_length {
-            let data_out = read_next_pdu(stream, decoder, pending_pdus, read_buffer)?
-                .ok_or(IscsiTcpError::UnexpectedEndOfDataOut)?;
-            let header = data_out.header();
-            if header[0] & 0x3F != 0x05
-                || header[1] & 0x7F != 0
-                || header[8..16] != command.header()[8..16]
-                || header[16..20] != command.header()[16..20]
-                || header[20..24] != transfer_tag.to_be_bytes()
-            {
-                return Err(IscsiTcpError::InvalidDataOut);
-            }
-
-            let exp_stat_sn = u32::from_be_bytes(
-                header[28..32]
-                    .try_into()
-                    .map_err(|_| IscsiTcpError::InvalidDataOut)?,
-            );
-            if serial_number_is_after(exp_stat_sn, *stat_sn) {
-                return Err(IscsiTcpError::InvalidStatSequence {
-                    maximum: *stat_sn,
-                    actual: exp_stat_sn,
-                });
-            }
-
-            let actual_data_sn = u32::from_be_bytes(
-                header[36..40]
-                    .try_into()
-                    .map_err(|_| IscsiTcpError::InvalidDataOut)?,
-            );
-            if actual_data_sn != data_sn {
-                return Err(IscsiTcpError::InvalidDataOutSequence {
-                    expected: data_sn,
-                    actual: actual_data_sn,
-                });
-            }
-
-            let expected_offset = output
-                .len()
-                .checked_add(burst_received)
-                .ok_or(IscsiTcpError::SequenceOverflow)?;
-            let actual_offset = u32::from_be_bytes(
-                header[40..44]
-                    .try_into()
-                    .map_err(|_| IscsiTcpError::InvalidDataOut)?,
-            ) as usize;
-            if actual_offset != expected_offset {
-                return Err(IscsiTcpError::InvalidDataOutOffset {
-                    expected: expected_offset,
-                    actual: actual_offset,
-                });
-            }
-
-            let segment_length = data_out.data_segment().len();
-            let remaining = burst_length - burst_received;
-            if segment_length == 0 || segment_length > remaining {
-                return Err(IscsiTcpError::InvalidDataOut);
-            }
-            burst_received += segment_length;
-            let final_segment = header[1] & 0x80 != 0;
-            if final_segment != (burst_received == burst_length) {
-                return Err(IscsiTcpError::InvalidDataOut);
-            }
-
-            output.extend_from_slice(data_out.data_segment());
-            data_sn = data_sn.wrapping_add(1);
-        }
-
-        r2t_sn = r2t_sn.wrapping_add(1);
+        Ok(self.pending_pdus.pop_front())
     }
 
-    Ok(output)
+    fn receive_scsi_write_data(
+        &mut self,
+        stream: &mut TcpStream,
+        command: &IscsiPdu,
+        expected_length: usize,
+        stat_sn: &mut u32,
+        next_cmd_sn: u32,
+        next_transfer_tag: &mut u32,
+    ) -> Result<Vec<u8>, IscsiTcpError> {
+        if expected_length > MAX_SCSI_TRANSFER_BYTES
+            || command.data_segment().len() > MAX_FIRST_BURST_LENGTH
+            || command.data_segment().len() > expected_length
+        {
+            return Err(IscsiTcpError::InvalidScsiCommand);
+        }
+
+        let mut output = Vec::with_capacity(expected_length);
+        output.extend_from_slice(command.data_segment());
+        let mut r2t_sn = 0_u32;
+
+        while output.len() < expected_length {
+            let burst_length = (expected_length - output.len()).min(MAX_BURST_LENGTH);
+            let transfer_tag = *next_transfer_tag;
+            *next_transfer_tag = next_transfer_tag.wrapping_add(1);
+            if *next_transfer_tag == u32::MAX {
+                *next_transfer_tag = 0;
+            }
+
+            let mut r2t = IscsiPdu::new(0x31); // Ready To Transfer.
+            r2t.header_mut()[1] = 0x80;
+            r2t.header_mut()[8..16].copy_from_slice(&command.header()[8..16]);
+            r2t.header_mut()[16..20].copy_from_slice(&command.header()[16..20]);
+            r2t.header_mut()[20..24].copy_from_slice(&transfer_tag.to_be_bytes());
+            r2t.header_mut()[24..28].copy_from_slice(&stat_sn.to_be_bytes());
+            r2t.header_mut()[28..32].copy_from_slice(&next_cmd_sn.to_be_bytes());
+            r2t.header_mut()[32..36].copy_from_slice(&next_cmd_sn.to_be_bytes());
+            r2t.header_mut()[36..40].copy_from_slice(&r2t_sn.to_be_bytes());
+            r2t.header_mut()[40..44].copy_from_slice(
+                &u32::try_from(output.len())
+                    .map_err(|_| IscsiTcpError::SequenceOverflow)?
+                    .to_be_bytes(),
+            );
+            r2t.header_mut()[44..48].copy_from_slice(
+                &u32::try_from(burst_length)
+                    .map_err(|_| IscsiTcpError::SequenceOverflow)?
+                    .to_be_bytes(),
+            );
+            // RFC 7143 Section 11.8.3: R2T carries the next StatSN but does
+            // not advance the connection's StatSN.
+            stream.write_all(&r2t.encode()?)?;
+
+            let mut burst_received = 0_usize;
+            let mut data_sn = 0_u32;
+            while burst_received < burst_length {
+                let data_out = self
+                    .read_next(stream)?
+                    .ok_or(IscsiTcpError::UnexpectedEndOfDataOut)?;
+                let header = data_out.header();
+                if header[0] & 0x3F != 0x05
+                    || header[1] & 0x7F != 0
+                    || header[8..16] != command.header()[8..16]
+                    || header[16..20] != command.header()[16..20]
+                    || header[20..24] != transfer_tag.to_be_bytes()
+                {
+                    return Err(IscsiTcpError::InvalidDataOut);
+                }
+
+                let exp_stat_sn = u32::from_be_bytes(
+                    header[28..32]
+                        .try_into()
+                        .map_err(|_| IscsiTcpError::InvalidDataOut)?,
+                );
+                if serial_number_is_after(exp_stat_sn, *stat_sn) {
+                    return Err(IscsiTcpError::InvalidStatSequence {
+                        maximum: *stat_sn,
+                        actual: exp_stat_sn,
+                    });
+                }
+
+                let actual_data_sn = u32::from_be_bytes(
+                    header[36..40]
+                        .try_into()
+                        .map_err(|_| IscsiTcpError::InvalidDataOut)?,
+                );
+                if actual_data_sn != data_sn {
+                    return Err(IscsiTcpError::InvalidDataOutSequence {
+                        expected: data_sn,
+                        actual: actual_data_sn,
+                    });
+                }
+
+                let expected_offset = output
+                    .len()
+                    .checked_add(burst_received)
+                    .ok_or(IscsiTcpError::SequenceOverflow)?;
+                let actual_offset = u32::from_be_bytes(
+                    header[40..44]
+                        .try_into()
+                        .map_err(|_| IscsiTcpError::InvalidDataOut)?,
+                ) as usize;
+                if actual_offset != expected_offset {
+                    return Err(IscsiTcpError::InvalidDataOutOffset {
+                        expected: expected_offset,
+                        actual: actual_offset,
+                    });
+                }
+
+                let segment_length = data_out.data_segment().len();
+                let remaining = burst_length - burst_received;
+                if segment_length == 0 || segment_length > remaining {
+                    return Err(IscsiTcpError::InvalidDataOut);
+                }
+                burst_received += segment_length;
+                let final_segment = header[1] & 0x80 != 0;
+                if final_segment != (burst_received == burst_length) {
+                    return Err(IscsiTcpError::InvalidDataOut);
+                }
+
+                output.extend_from_slice(data_out.data_segment());
+                data_sn = data_sn.wrapping_add(1);
+            }
+
+            r2t_sn = r2t_sn.wrapping_add(1);
+        }
+
+        Ok(output)
+    }
 }
 
 fn handle_scsi_command(
