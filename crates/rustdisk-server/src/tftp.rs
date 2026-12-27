@@ -656,13 +656,14 @@ mod tests {
     fn confines_assets_to_root_and_rejects_parent_and_windows_paths() {
         let assets = TestAssets::new();
         fs::write(assets.root.join("boot.efi"), b"boot").expect("write asset");
-        assert!(open_asset(&assets.root, "boot.efi", 16).is_ok());
+        let asset_root = fs::canonicalize(&assets.root).expect("canonicalize asset root");
+        assert!(open_asset(&asset_root, "boot.efi", 16).is_ok());
         assert!(matches!(
-            open_asset(&assets.root, "../boot.efi", 16),
+            open_asset(&asset_root, "../boot.efi", 16),
             Err(TftpError::InvalidFilename)
         ));
         assert!(matches!(
-            open_asset(&assets.root, "C:\\boot.efi", 16),
+            open_asset(&asset_root, "C:\\boot.efi", 16),
             Err(TftpError::InvalidFilename)
         ));
 
@@ -673,7 +674,7 @@ mod tests {
             .expect("create outside symlink");
         #[cfg(unix)]
         assert!(matches!(
-            open_asset(&assets.root, "escape.efi", 16),
+            open_asset(&asset_root, "escape.efi", 16),
             Err(TftpError::AccessDenied)
         ));
         let _ = fs::remove_file(outside);
@@ -683,8 +684,9 @@ mod tests {
     fn rejects_assets_above_configured_size_limit() {
         let assets = TestAssets::new();
         fs::write(assets.root.join("large.efi"), [0xAA; 32]).expect("write asset");
+        let asset_root = fs::canonicalize(&assets.root).expect("canonicalize asset root");
         assert!(matches!(
-            open_asset(&assets.root, "large.efi", 16),
+            open_asset(&asset_root, "large.efi", 16),
             Err(TftpError::FileTooLarge)
         ));
     }
