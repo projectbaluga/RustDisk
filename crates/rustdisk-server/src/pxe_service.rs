@@ -47,8 +47,7 @@ impl PxeClientProfile {
         if self.machine_guid.iter().all(|byte| *byte == 0) {
             return Err(PxeProxyDhcpError::InvalidClientMachineGuid);
         }
-        if self.supported_architectures.is_empty() || self.supported_architectures.len() > 32
-        {
+        if self.supported_architectures.is_empty() || self.supported_architectures.len() > 32 {
             return Err(PxeProxyDhcpError::InvalidArchitectureList);
         }
         let mut unique_architectures = self.supported_architectures.clone();
