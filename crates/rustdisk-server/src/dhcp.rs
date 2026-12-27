@@ -25,6 +25,7 @@ const OPTION_VENDOR_SPECIFIC_INFORMATION: u8 = 43;
 const OPTION_PXE_CLIENT_ARCHITECTURE: u8 = 93;
 const OPTION_PXE_CLIENT_NETWORK_INTERFACE: u8 = 94;
 const OPTION_PXE_CLIENT_MACHINE_IDENTIFIER: u8 = 97;
+const OPTION_BOOTFILE_NAME: u8 = 67;
 const OPTION_END: u8 = 255;
 
 const PXE_SUBOPTION_PAD: u8 = 0;
@@ -99,6 +100,11 @@ pub enum DhcpError {
     MissingPxeCredentialTypes,
     DuplicatePxeVendorSuboption(u8),
     InvalidPxeVendorSuboptionLength(u8),
+    NotPxeBootServerRequest,
+    PxeCredentialsUnsupported,
+    ClientAddressMissing,
+    InvalidBootServerAddress,
+    InvalidBootFileName,
 }
 
 impl fmt::Display for DhcpError {
@@ -171,6 +177,21 @@ impl fmt::Display for DhcpError {
                     "PXE vendor suboption {code} has an invalid length"
                 )
             }
+            Self::NotPxeBootServerRequest => {
+                formatter.write_str("DHCP message is not a PXE boot-server discovery request")
+            }
+            Self::PxeCredentialsUnsupported => {
+                formatter.write_str("PXE credentials requests are not implemented")
+            }
+            Self::ClientAddressMissing => {
+                formatter.write_str("PXE boot-server request does not contain a client IPv4 address")
+            }
+            Self::InvalidBootServerAddress => {
+                formatter.write_str("PXE reply server addresses must be specific unicast IPv4 addresses")
+            }
+            Self::InvalidBootFileName => {
+                formatter.write_str("PXE boot filename must be a safe relative ASCII path of at most 127 bytes")
+            }
         }
     }
 }
@@ -182,6 +203,7 @@ impl std::error::Error for DhcpError {}
 pub struct DhcpV4Request {
     pub hardware_type: u8,
     pub hardware_address_length: u8,
+    pub hops: u8,
     pub transaction_id: u32,
     pub seconds_elapsed: u16,
     pub flags: u16,
@@ -252,6 +274,7 @@ impl DhcpV4Request {
         let request = Self {
             hardware_type: packet[1],
             hardware_address_length,
+            hops: packet[3],
             transaction_id: u32::from_be_bytes(packet[4..8].try_into().expect("fixed DHCP field")),
             seconds_elapsed: u16::from_be_bytes(
                 packet[8..10].try_into().expect("fixed DHCP field"),
@@ -420,6 +443,121 @@ impl DhcpV4Request {
         }))
     }
 
+
+/// Static settings for one PXE Boot Server ACK response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PxeBootServiceAckConfig {
+    /// IP address identifying the responding boot service in option 54.
+    pub server_identifier: Ipv4Addr,
+    /// IP address of the TFTP next-server placed in siaddr.
+    pub next_server: Ipv4Addr,
+    /// Relative boot artifact path placed in the BOOTP file field and option 67.
+    pub boot_file_name: String,
+}
+
+    /// Builds a PXE Boot Server ACK after the caller has confirmed that the
+    /// packet arrived on the PXE discovery endpoint, not the ordinary DHCP
+    /// lease endpoint.
+    ///
+    /// This function never assigns an address: it requires the address already
+    /// present in ciaddr, clears ciaddr in the reply, and places that same
+    /// client address in yiaddr as required by the PXE Boot Server ACK format.
+    /// Credentials requests are deliberately rejected until a separate,
+    /// authenticated integrity flow is implemented.
+    pub fn build_pxe_boot_server_ack(
+        &self,
+        config: &PxeBootServiceAckConfig,
+    ) -> Result<Vec<u8>, DhcpError> {
+        let discovery = self
+            .pxe_boot_server_request()?
+            .ok_or(DhcpError::NotPxeBootServerRequest)?;
+        if discovery.boot_item.is_credentials_request() {
+            return Err(DhcpError::PxeCredentialsUnsupported);
+        }
+        if self.client_ip_address.is_unspecified() {
+            return Err(DhcpError::ClientAddressMissing);
+        }
+        for address in [config.server_identifier, config.next_server] {
+            if address.is_unspecified() || address.is_multicast() || address == Ipv4Addr::BROADCAST
+            {
+                return Err(DhcpError::InvalidBootServerAddress);
+            }
+        }
+        validate_boot_file_name(&config.boot_file_name)?;
+
+        let vendor_class = self
+            .unique_option(OPTION_VENDOR_CLASS_IDENTIFIER)?
+            .ok_or(DhcpError::MissingPxeOption(OPTION_VENDOR_CLASS_IDENTIFIER))?;
+        let architecture = self
+            .unique_option(OPTION_PXE_CLIENT_ARCHITECTURE)?
+            .ok_or(DhcpError::MissingPxeOption(OPTION_PXE_CLIENT_ARCHITECTURE))?;
+        let network_interface = self
+            .unique_option(OPTION_PXE_CLIENT_NETWORK_INTERFACE)?
+            .ok_or(DhcpError::MissingPxeOption(
+                OPTION_PXE_CLIENT_NETWORK_INTERFACE,
+            ))?;
+
+        let mut vendor_options = Vec::with_capacity(7);
+        vendor_options.extend_from_slice(&[
+            PXE_SUBOPTION_BOOT_ITEM,
+            4,
+        ]);
+        vendor_options.extend_from_slice(&discovery.boot_item.server_type.to_be_bytes());
+        vendor_options.extend_from_slice(&discovery.boot_item.layer().to_be_bytes());
+        vendor_options.push(PXE_SUBOPTION_END);
+
+        let mut options = Vec::with_capacity(96 + config.boot_file_name.len());
+        append_dhcp_option(&mut options, OPTION_MESSAGE_TYPE, &[5])?;
+        append_dhcp_option(&mut options, 54, &config.server_identifier.octets())?;
+        append_dhcp_option(&mut options, OPTION_VENDOR_CLASS_IDENTIFIER, vendor_class)?;
+        append_dhcp_option(&mut options, OPTION_PXE_CLIENT_ARCHITECTURE, architecture)?;
+        append_dhcp_option(&mut options, OPTION_PXE_CLIENT_NETWORK_INTERFACE, network_interface)?;
+
+        let mut machine_identifier = [0_u8; 17];
+        machine_identifier[1..].copy_from_slice(&discovery.identity.machine_guid);
+        append_dhcp_option(
+            &mut options,
+            OPTION_PXE_CLIENT_MACHINE_IDENTIFIER,
+            &machine_identifier,
+        )?;
+        append_dhcp_option(&mut options, OPTION_VENDOR_SPECIFIC_INFORMATION, &vendor_options)?;
+        append_dhcp_option(
+            &mut options,
+            OPTION_BOOTFILE_NAME,
+            config.boot_file_name.as_bytes(),
+        )?;
+        options.push(OPTION_END);
+
+        let packet_size = DHCP_OPTIONS_OFFSET
+            .checked_add(options.len())
+            .ok_or(DhcpError::PacketTooLarge)?;
+        if packet_size > MAX_DHCP_PACKET_BYTES {
+            return Err(DhcpError::PacketTooLarge);
+        }
+
+        let mut reply = vec![0_u8; packet_size];
+        reply[0] = 2; // BOOTREPLY
+        reply[1] = self.hardware_type;
+        reply[2] = self.hardware_address_length;
+        reply[3] = self.hops;
+        reply[4..8].copy_from_slice(&self.transaction_id.to_be_bytes());
+        reply[8..10].copy_from_slice(&self.seconds_elapsed.to_be_bytes());
+        reply[10..12].copy_from_slice(&self.flags.to_be_bytes());
+        // PXE Boot Server ACK: ciaddr is zero and yiaddr carries the
+        // client's already-assigned IPv4 address.
+        reply[12..16].copy_from_slice(&Ipv4Addr::UNSPECIFIED.octets());
+        reply[16..20].copy_from_slice(&self.client_ip_address.octets());
+        reply[20..24].copy_from_slice(&config.next_server.octets());
+        reply[24..28].copy_from_slice(&self.relay_agent_ip_address.octets());
+        reply[28..44].copy_from_slice(&self.client_hardware_address);
+        reply[108..108 + config.boot_file_name.len()]
+            .copy_from_slice(config.boot_file_name.as_bytes());
+        reply[DHCP_FIXED_HEADER_BYTES..DHCP_OPTIONS_OFFSET]
+            .copy_from_slice(&DHCP_MAGIC_COOKIE);
+        reply[DHCP_OPTIONS_OFFSET..].copy_from_slice(&options);
+        Ok(reply)
+    }
+
     fn unique_option(&self, code: u8) -> Result<Option<&[u8]>, DhcpError> {
         match self.options.get(&code) {
             None => Ok(None),
@@ -515,6 +653,32 @@ pub struct PxeNetworkInterfaceId {
     pub interface_type: u8,
     pub major_revision: u8,
     pub minor_revision: u8,
+}
+
+fn validate_boot_file_name(filename: &str) -> Result<(), DhcpError> {
+    if filename.is_empty()
+        || filename.len() > 127
+        || !filename.is_ascii()
+        || filename.contains('\\')
+        || filename.contains(':')
+        || filename.starts_with('/')
+        || filename.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(DhcpError::InvalidBootFileName);
+    }
+    Ok(())
+}
+
+fn append_dhcp_option(
+    destination: &mut Vec<u8>,
+    code: u8,
+    value: &[u8],
+) -> Result<(), DhcpError> {
+    let length = u8::try_from(value.len()).map_err(|_| DhcpError::InvalidOptionLength(code))?;
+    destination.push(code);
+    destination.push(length);
+    destination.extend_from_slice(value);
+    Ok(())
 }
 
 fn parse_pxe_vendor_options(data: &[u8]) -> Result<PxeVendorOptions, DhcpError> {
