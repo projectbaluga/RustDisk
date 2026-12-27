@@ -183,15 +183,13 @@ impl fmt::Display for DhcpError {
             Self::PxeCredentialsUnsupported => {
                 formatter.write_str("PXE credentials requests are not implemented")
             }
-            Self::ClientAddressMissing => {
-                formatter.write_str("PXE boot-server request does not contain a client IPv4 address")
-            }
-            Self::InvalidBootServerAddress => {
-                formatter.write_str("PXE reply server addresses must be specific unicast IPv4 addresses")
-            }
-            Self::InvalidBootFileName => {
-                formatter.write_str("PXE boot filename must be a safe relative ASCII path of at most 127 bytes")
-            }
+            Self::ClientAddressMissing => formatter
+                .write_str("PXE boot-server request does not contain a client IPv4 address"),
+            Self::InvalidBootServerAddress => formatter
+                .write_str("PXE reply server addresses must be specific unicast IPv4 addresses"),
+            Self::InvalidBootFileName => formatter.write_str(
+                "PXE boot filename must be a safe relative ASCII path of at most 127 bytes",
+            )
         }
     }
 }
@@ -453,7 +451,6 @@ impl DhcpV4Request {
             boot_item,
         }))
     }
-
 
     /// Builds a PXE Boot Server ACK after the caller has confirmed that the
     /// packet arrived on the PXE discovery endpoint, not the ordinary DHCP
