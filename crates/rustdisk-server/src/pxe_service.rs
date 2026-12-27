@@ -747,5 +747,4 @@ mod tests {
         }
         assert!(!limited.allow(Ipv4Addr::new(198, 51, 100, 1)));
     }
-
 }
