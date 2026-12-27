@@ -564,8 +564,7 @@ fn error_response(error: &TftpError) -> (u16, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ERROR_ACCESS_VIOLATION, OP_ERROR, OP_WRQ, TftpError, TftpServer, open_asset,
-        parse_request,
+        ERROR_ACCESS_VIOLATION, OP_ERROR, OP_WRQ, TftpError, TftpServer, open_asset, parse_request,
     };
     use std::fs;
     use std::net::{SocketAddr, UdpSocket};
