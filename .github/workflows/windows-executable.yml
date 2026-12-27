@@ -1,0 +1,57 @@
+name: Windows executable
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-executable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build RustDisk for Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+          rustc -vV
+
+      - name: Build release executable
+        run: cargo build --workspace --locked --release
+
+      - name: Verify server executable
+        shell: pwsh
+        run: |
+          $exe = "target/release/rustdisk-server.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected executable was not produced: $exe"
+          }
+          Get-Item $exe | Format-List Name, Length, FullName
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "rustdisk-server.exe --version failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdisk-server-windows-x64
+          path: target/release/rustdisk-server.exe
+          if-no-files-found: error
+          compression-level: 9
+          retention-days: 14
