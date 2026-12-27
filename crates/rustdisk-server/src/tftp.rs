@@ -237,12 +237,7 @@ impl TransferGuard {
                 return None;
             }
             if active
-                .compare_exchange_weak(
-                    current,
-                    current + 1,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
+                .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
                 return Some(Self { active });
@@ -277,8 +272,7 @@ fn parse_request(packet: &[u8]) -> Result<TftpRequest, TftpError> {
     let filename = std::str::from_utf8(fields[0])
         .map_err(|_| TftpError::MalformedRequest)?
         .to_owned();
-    let mode = std::str::from_utf8(fields[1])
-        .map_err(|_| TftpError::MalformedRequest)?;
+    let mode = std::str::from_utf8(fields[1]).map_err(|_| TftpError::MalformedRequest)?;
     if !mode.eq_ignore_ascii_case("octet") {
         return Err(TftpError::MalformedRequest);
     }
@@ -313,7 +307,9 @@ fn open_asset(
         || filename.contains('\\')
         || filename.contains(':')
         || filename.starts_with('/')
-        || filename.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+        || filename
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
     {
         return Err(TftpError::InvalidFilename);
     }
@@ -326,14 +322,15 @@ fn open_asset(
         return Err(TftpError::InvalidFilename);
     }
 
-    let resolved = asset_root
-        .join(requested)
-        .canonicalize()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => TftpError::FileNotFound,
-            io::ErrorKind::PermissionDenied => TftpError::AccessDenied,
-            _ => TftpError::Io(error),
-        })?;
+    let resolved =
+        asset_root
+            .join(requested)
+            .canonicalize()
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => TftpError::FileNotFound,
+                io::ErrorKind::PermissionDenied => TftpError::AccessDenied,
+                _ => TftpError::Io(error),
+            })?;
 
     if !resolved.starts_with(asset_root) {
         return Err(TftpError::AccessDenied);
@@ -409,15 +406,15 @@ fn serve_read_transfer(
     max_file_size_bytes: u64,
     request: TftpRequest,
 ) -> Result<(), TftpError> {
-    let (mut file, file_size) =
-        match open_asset(asset_root, &request.filename, max_file_size_bytes) {
-            Ok(asset) => asset,
-            Err(error) => {
-                let (code, message) = error_response(&error);
-                send_error(&socket, peer, code, message)?;
-                return Err(error);
-            }
-        };
+    let (mut file, file_size) = match open_asset(asset_root, &request.filename, max_file_size_bytes)
+    {
+        Ok(asset) => asset,
+        Err(error) => {
+            let (code, message) = error_response(&error);
+            send_error(&socket, peer, code, message)?;
+            return Err(error);
+        }
+    };
 
     let options = match negotiate_options(&request.options, file_size) {
         Ok(options) => options,
@@ -559,9 +556,7 @@ fn error_response(error: &TftpError) -> (u16, &'static str) {
         }
         TftpError::FileTooLarge => (ERROR_DISK_FULL, "File exceeds configured limit"),
         TftpError::InvalidOption(_) => (ERROR_OPTION_NEGOTIATION, "Option negotiation failed"),
-        TftpError::InvalidAcknowledgement => {
-            (ERROR_ILLEGAL_OPERATION, "Invalid acknowledgement")
-        }
+        TftpError::InvalidAcknowledgement => (ERROR_ILLEGAL_OPERATION, "Invalid acknowledgement"),
         _ => (ERROR_UNDEFINED, "Transfer failed"),
     }
 }
@@ -586,7 +581,8 @@ mod tests {
     impl TestAssets {
         fn new() -> Self {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("rustdisk-tftp-{}-{id}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("rustdisk-tftp-{}-{id}", std::process::id()));
             fs::create_dir_all(&root).expect("create asset root");
             Self { root }
         }
@@ -628,18 +624,26 @@ mod tests {
 
     #[test]
     fn parses_octet_read_request_and_options() {
-        let packet = rrq("boot/efi/bootx64.efi", &[("blksize", "1024"), ("tsize", "0")]);
+        let packet = rrq(
+            "boot/efi/bootx64.efi",
+            &[("blksize", "1024"), ("tsize", "0")],
+        );
         let request = parse_request(&packet).expect("valid RRQ");
         assert_eq!(request.opcode, 1);
         assert_eq!(request.filename, "boot/efi/bootx64.efi");
-        assert_eq!(request.options.get("blksize").map(String::as_str), Some("1024"));
+        assert_eq!(
+            request.options.get("blksize").map(String::as_str),
+            Some("1024")
+        );
         assert_eq!(request.options.get("tsize").map(String::as_str), Some("0"));
     }
 
     #[test]
     fn rejects_malformed_requests_duplicate_options_and_non_octet_modes() {
         assert!(parse_request(&[0, 1, b'x']).is_err());
-        assert!(parse_request(&rrq("boot.efi", &[("blksize", "512"), ("BLKSIZE", "1024")])).is_err());
+        assert!(
+            parse_request(&rrq("boot.efi", &[("blksize", "512"), ("BLKSIZE", "1024")])).is_err()
+        );
 
         let mut netascii = Vec::from([0_u8, 1]);
         netascii.extend_from_slice(b"boot.efi\0netascii\0");
@@ -687,11 +691,7 @@ mod tests {
     fn binds_only_to_explicit_unicast_ipv4_address() {
         let assets = TestAssets::new();
         assert!(matches!(
-            TftpServer::bind(
-                SocketAddr::from(([0, 0, 0, 0], 0)),
-                &assets.root,
-                1024
-            ),
+            TftpServer::bind(SocketAddr::from(([0, 0, 0, 0], 0)), &assets.root, 1024),
             Err(TftpError::InvalidBindAddress)
         ));
     }
@@ -710,8 +710,8 @@ mod tests {
         let server_worker = Arc::clone(&server);
         let dispatch = thread::spawn(move || server_worker.serve_next());
 
-        let client = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("bind TFTP client");
+        let client =
+            UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind TFTP client");
         client
             .set_read_timeout(Some(Duration::from_secs(3)))
             .expect("set timeout");
@@ -725,7 +725,11 @@ mod tests {
         let mut response = [0_u8; 2048];
         let (length, transfer_id) = client.recv_from(&mut response).expect("receive OACK");
         assert_eq!(u16::from_be_bytes([response[0], response[1]]), 6);
-        assert!(response[..length].windows(8).any(|value| value == b"blksize\0"));
+        assert!(
+            response[..length]
+                .windows(8)
+                .any(|value| value == b"blksize\0")
+        );
         client.send_to(&ack(0), transfer_id).expect("ack OACK");
 
         let (length, source) = client.recv_from(&mut response).expect("receive DATA");
@@ -735,7 +739,10 @@ mod tests {
         assert_eq!(&response[4..length], vec![0xA5; 700].as_slice());
         client.send_to(&ack(1), transfer_id).expect("ack DATA");
 
-        dispatch.join().expect("listener dispatch").expect("serve next");
+        dispatch
+            .join()
+            .expect("listener dispatch")
+            .expect("serve next");
         wait_for_idle(&server);
     }
 
@@ -766,14 +773,20 @@ mod tests {
         assert_eq!(u16::from_be_bytes([response[0], response[1]]), 3);
         assert_eq!(u16::from_be_bytes([response[2], response[3]]), 1);
         assert_eq!(length, 516);
-        client.send_to(&ack(1), transfer_id).expect("ack first DATA");
+        client
+            .send_to(&ack(1), transfer_id)
+            .expect("ack first DATA");
 
-        let (length, source) = client.recv_from(&mut response).expect("receive empty final DATA");
+        let (length, source) = client
+            .recv_from(&mut response)
+            .expect("receive empty final DATA");
         assert_eq!(source, transfer_id);
         assert_eq!(u16::from_be_bytes([response[0], response[1]]), 3);
         assert_eq!(u16::from_be_bytes([response[2], response[3]]), 2);
         assert_eq!(length, 4);
-        client.send_to(&ack(2), transfer_id).expect("ack final DATA");
+        client
+            .send_to(&ack(2), transfer_id)
+            .expect("ack final DATA");
 
         dispatch.join().expect("listener dispatch").expect("serve next");
         wait_for_idle(&server);
@@ -782,12 +795,8 @@ mod tests {
     #[test]
     fn refuses_write_request_without_creating_a_file() {
         let assets = TestAssets::new();
-        let server = TftpServer::bind(
-            SocketAddr::from(([127, 0, 0, 1], 0)),
-            &assets.root,
-            4096,
-        )
-        .expect("bind TFTP");
+        let server = TftpServer::bind(SocketAddr::from(([127, 0, 0, 1], 0)), &assets.root, 4096)
+            .expect("bind TFTP");
         let address = server.local_addr().expect("server address");
         let server_worker = thread::spawn(move || server.serve_next());
         let client = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
