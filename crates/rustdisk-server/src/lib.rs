@@ -8,3 +8,4 @@ pub mod iscsi_tcp;
 pub mod login;
 pub mod scsi;
 pub mod server_config;
+pub mod tftp;
