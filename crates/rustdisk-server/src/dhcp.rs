@@ -955,8 +955,8 @@ mod tests {
             .iter()
             .map(|(code, value)| (*code, value.as_slice()))
             .collect::<Vec<_>>();
-        let request = DhcpV4Request::parse(&build_request(&borrowed))
-            .expect("outer DHCP option is valid");
+        let request =
+            DhcpV4Request::parse(&build_request(&borrowed)).expect("outer DHCP option is valid");
         assert_eq!(
             request.pxe_vendor_options(),
             Err(DhcpError::InvalidPxeVendorSuboptionLength(71))
