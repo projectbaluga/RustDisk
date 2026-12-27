@@ -6,7 +6,7 @@ RustDisk is an independent project to build a reliable, high-performance diskles
 
 RustDisk is being designed around its own requirements, architecture, and measurable acceptance criteria for storage integrity, boot reliability, I/O performance, observability, security, automation, and ease of operation.
 
-> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace includes validated block geometry, journal-backed writes, per-client copy-on-write disks, a SCSI command processor, initiator-to-overlay routing, strict multi-client configuration, and a loopback-only iSCSI TCP service. The configured multi-client CLI now supports either unauthenticated development login or CHAP-MD5 authentication backed by the current Windows user's Credential Manager. CHAP supports one-way and optional mutual authentication with OS-generated 128-bit secrets/challenges and constant-time response verification. The service remains loopback-only; CHAP does not encrypt traffic and does not yet provide LAN authorization or target/LUN ACL enforcement. The write path supports bounded immediate data plus solicited R2T/Data-Out transfers. Digests, full iSCSI task/session recovery, DHCP/ProxyDHCP, PXE option selection, iPXE orchestration, Windows boot continuation, and production crash-consistency guarantees remain incomplete or unproven. A standalone read-only TFTP service now serves confined boot assets on an explicitly selected IPv4 address.
+> **Project status: Early engineering prototype.** RustDisk is not production-ready. The workspace includes validated block geometry, journal-backed writes, per-client copy-on-write disks, a SCSI command processor, initiator-to-overlay routing, strict multi-client configuration, and a loopback-only iSCSI TCP service. The configured multi-client CLI now supports either unauthenticated development login or CHAP-MD5 authentication backed by the current Windows user's Credential Manager. CHAP supports one-way and optional mutual authentication with OS-generated 128-bit secrets/challenges and constant-time response verification. The service remains loopback-only; CHAP does not encrypt traffic and does not yet provide LAN authorization or target/LUN ACL enforcement. The write path supports bounded immediate data plus solicited R2T/Data-Out transfers. Digests, full iSCSI task/session recovery, DHCP/ProxyDHCP response service, PXE boot-file selection, iPXE orchestration, Windows boot continuation, and production crash-consistency guarantees remain incomplete or unproven. A bounded DHCPv4/PXE request parser now validates BOOTP fields, DHCP option overload, and PXE options 60/93/94/97; it has no network listener or lease-allocation side effects. A standalone read-only TFTP service serves confined boot assets on an explicitly selected IPv4 address.
 
 ## Product goals
 
@@ -86,6 +86,7 @@ The server executable provides `inspect-image` and `create-image` local image ut
 - [Storage and COW design](docs/STORAGE-DESIGN.md)
 - [Windows host I/O design](docs/WINDOWS-HOST-IO.md)
 - [Network boot design](docs/NETWORK-BOOT-DESIGN.md)
+- [DHCPv4 and PXE parser](docs/DHCP-PARSER.md)
 - [TFTP boot asset service](docs/TFTP.md)
 - [Physical Windows boot PoC plan](docs/BOOT-POC-PLAN.md)
 - [Dependency and license audit](docs/DEPENDENCY-LICENSE-AUDIT.md)
