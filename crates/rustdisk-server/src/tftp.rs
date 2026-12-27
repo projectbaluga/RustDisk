@@ -483,7 +483,7 @@ fn send_and_wait_for_ack(
         socket.send_to(packet, peer)?;
         loop {
             match socket.recv_from(&mut response) {
-                Ok((length, source)) if source != peer => {
+                Ok((_length, source)) if source != peer => {
                     let _ = send_error(
                         socket,
                         source,
@@ -805,7 +805,7 @@ mod tests {
         let (length, _) = client.recv_from(&mut response).expect("receive error");
         assert_eq!(u16::from_be_bytes([response[0], response[1]]), OP_ERROR);
         assert_eq!(u16::from_be_bytes([response[2], response[3]]), ERROR_ACCESS_VIOLATION);
-        assert_eq!(length > 4, true);
+        assert!(length > 4);
         assert!(!assets.root.join("upload.bin").exists());
         server_worker.join().expect("listener dispatch").expect("serve next");
     }
