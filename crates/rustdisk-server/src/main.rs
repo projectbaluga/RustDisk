@@ -434,7 +434,9 @@ fn run(command: Command) -> Result<(), String> {
             println!("Asset root: {}", asset_root.display());
             println!("Maximum file size: {max_file_size_bytes} bytes");
             println!("Maximum concurrent transfers: 32");
-            println!("Access: unauthenticated, read-only; publish only non-secret boot assets on a controlled network.");
+            println!(
+                "Access: unauthenticated, read-only; publish only non-secret boot assets on a controlled network."
+            );
             server
                 .serve_forever()
                 .map_err(|error| format!("RustDisk TFTP service failed: {error}"))
@@ -777,20 +779,17 @@ mod tests {
                 max_file_size_bytes: 1_048_576,
             })
         );
-        assert!(parse_args(args(&[
-            "rustdisk-server",
-            "serve-tftp",
-            "0.0.0.0:69",
-            "boot",
-            "0"
-        ]))
-        .is_err());
-        assert!(parse_args(args(&[
-            "rustdisk-server",
-            "serve-tftp",
-            "127.0.0.1:69"
-        ]))
-        .is_err());
+        assert!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "serve-tftp",
+                "0.0.0.0:69",
+                "boot",
+                "0"
+            ]))
+            .is_err()
+        );
+        assert!(parse_args(args(&["rustdisk-server", "serve-tftp", "127.0.0.1:69"])).is_err());
     }
 
     #[test]
