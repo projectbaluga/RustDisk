@@ -178,7 +178,7 @@ struct TftpRequest {
 }
 
 #[derive(Debug)]
-enum TftpError {
+pub enum TftpError {
     Io(io::Error),
     InvalidBindAddress,
     InvalidFileSizeLimit,
