@@ -163,9 +163,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             let target_name = args
                 .next()
                 .ok_or_else(|| "chap-provision-initiator requires a target IQN".to_owned())?;
-            let initiator_name = args.next().ok_or_else(|| {
-                "chap-provision-initiator requires an initiator IQN".to_owned()
-            })?;
+            let initiator_name = args
+                .next()
+                .ok_or_else(|| "chap-provision-initiator requires an initiator IQN".to_owned())?;
             if args.next().is_some() {
                 return Err("too many arguments for chap-provision-initiator".to_owned());
             }
