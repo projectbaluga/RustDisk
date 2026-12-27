@@ -404,9 +404,7 @@ impl DhcpV4Request {
         let Some(vendor_options) = self.pxe_vendor_options()? else {
             return Ok(None);
         };
-        let Some(boot_item) = vendor_options.boot_item else {
-            return Ok(None);
-        };
+        let boot_item = vendor_options.boot_item.unwrap_or_default();
 
         if boot_item.is_credentials_request()
             && message_type == DhcpMessageType::Request
@@ -464,7 +462,8 @@ pub struct PxeVendorOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PxeBootServer {
     pub server_type: u16,
-    pub address: Ipv4Addr,
+    /// None means the PXE server list accepts any server of this type.
+    pub address: Option<Ipv4Addr>,
 }
 
 /// A user-visible boot menu entry from PXE vendor suboption 9.
@@ -482,7 +481,7 @@ pub struct PxeBootMenuPrompt {
 }
 
 /// Requested boot-server type and layer from PXE vendor suboption 71.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PxeBootMenuItem {
     pub server_type: u16,
     pub raw_layer: u16,
@@ -572,28 +571,47 @@ fn parse_pxe_vendor_options(data: &[u8]) -> Result<PxeVendorOptions, DhcpError> 
                         parsed.discovery_control = Some(value[0]);
                     }
                     PXE_SUBOPTION_BOOT_SERVERS => {
-                        if value.len() < 3 {
+                        let mut servers = Vec::new();
+                        let mut server_cursor = 0;
+                        while server_cursor < value.len() {
+                            if value.len() - server_cursor < 3 {
+                                return Err(DhcpError::InvalidPxeVendorSuboptionLength(code));
+                            }
+                            let server_type = u16::from_be_bytes([
+                                value[server_cursor],
+                                value[server_cursor + 1],
+                            ]);
+                            let server_count = usize::from(value[server_cursor + 2]);
+                            server_cursor += 3;
+                            let address_bytes = server_count
+                                .checked_mul(4)
+                                .ok_or(DhcpError::InvalidPxeVendorSuboptionLength(code))?;
+                            let address_end = server_cursor
+                                .checked_add(address_bytes)
+                                .ok_or(DhcpError::InvalidPxeVendorSuboptionLength(code))?;
+                            if address_end > value.len() {
+                                return Err(DhcpError::InvalidPxeVendorSuboptionLength(code));
+                            }
+                            if server_count == 0 {
+                                servers.push(PxeBootServer {
+                                    server_type,
+                                    address: None,
+                                });
+                            } else {
+                                for octets in value[server_cursor..address_end].chunks_exact(4) {
+                                    servers.push(PxeBootServer {
+                                        server_type,
+                                        address: Some(Ipv4Addr::new(
+                                            octets[0], octets[1], octets[2], octets[3],
+                                        )),
+                                    });
+                                }
+                            }
+                            server_cursor = address_end;
+                        }
+                        if servers.is_empty() {
                             return Err(DhcpError::InvalidPxeVendorSuboptionLength(code));
                         }
-                        let server_type = u16::from_be_bytes([value[0], value[1]]);
-                        let server_count = usize::from(value[2]);
-                        let expected_length = 3_usize
-                            .checked_add(
-                                server_count
-                                    .checked_mul(4)
-                                    .ok_or(DhcpError::InvalidPxeVendorSuboptionLength(code))?,
-                            )
-                            .ok_or(DhcpError::InvalidPxeVendorSuboptionLength(code))?;
-                        if server_count == 0 || value.len() != expected_length {
-                            return Err(DhcpError::InvalidPxeVendorSuboptionLength(code));
-                        }
-                        let servers = value[3..]
-                            .chunks_exact(4)
-                            .map(|octets| PxeBootServer {
-                                server_type,
-                                address: Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]),
-                            })
-                            .collect();
                         parsed.boot_servers = Some(servers);
                     }
                     PXE_SUBOPTION_BOOT_MENU => {
@@ -833,7 +851,7 @@ mod tests {
             vendor.boot_servers,
             Some(vec![super::PxeBootServer {
                 server_type: 0,
-                address: Ipv4Addr::new(192, 0, 2, 20)
+                address: Some(Ipv4Addr::new(192, 0, 2, 20))
             }])
         );
         assert_eq!(
@@ -860,6 +878,66 @@ mod tests {
         assert_eq!(
             vendor.unknown_suboptions.get(&200),
             Some(&vec![vec![0xAA, 0xBB]])
+        );
+    }
+
+    #[test]
+    fn supports_multiple_boot_server_types_and_unrestricted_server_groups() {
+        let servers = [
+            0, 0, 1, 192, 0, 2, 20, // server type 0 with one address
+            0, 1, 0, // server type 1 accepts any server address
+        ];
+        let vendor = encode_pxe_vendor(&[(8, &servers)]);
+        let mut options = pxe_options();
+        options.push((43, vendor));
+        let borrowed = options
+            .iter()
+            .map(|(code, value)| (*code, value.as_slice()))
+            .collect::<Vec<_>>();
+        let request = DhcpV4Request::parse(&build_request(&borrowed))
+            .expect("valid grouped PXE boot server list");
+        let vendor = request
+            .pxe_vendor_options()
+            .expect("PXE vendor options")
+            .expect("PXE client");
+
+        assert_eq!(
+            vendor.boot_servers,
+            Some(vec![
+                super::PxeBootServer {
+                    server_type: 0,
+                    address: Some(Ipv4Addr::new(192, 0, 2, 20)),
+                },
+                super::PxeBootServer {
+                    server_type: 1,
+                    address: None,
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn defaults_missing_boot_menu_item_to_type_zero_layer_zero() {
+        let mut options = pxe_options();
+        options[0] = (53, vec![3]);
+        options.push((43, encode_pxe_vendor(&[(6, &[0])])));
+        let borrowed = options
+            .iter()
+            .map(|(code, value)| (*code, value.as_slice()))
+            .collect::<Vec<_>>();
+        let request = DhcpV4Request::parse(&build_request(&borrowed))
+            .expect("valid PXE boot discovery request");
+        let discovery = request
+            .pxe_boot_server_request()
+            .expect("PXE boot server request")
+            .expect("default boot item");
+
+        assert_eq!(
+            discovery.boot_item,
+            super::PxeBootMenuItem {
+                server_type: 0,
+                raw_layer: 0,
+            }
         );
     }
 
