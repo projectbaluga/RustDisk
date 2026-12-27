@@ -189,7 +189,7 @@ impl fmt::Display for DhcpError {
                 .write_str("PXE reply server addresses must be specific unicast IPv4 addresses"),
             Self::InvalidBootFileName => formatter.write_str(
                 "PXE boot filename must be a safe relative ASCII path of at most 127 bytes",
-            )
+            ),
         }
     }
 }
