@@ -759,8 +759,8 @@ mod tests {
         let server_worker = Arc::clone(&server);
         let dispatch = thread::spawn(move || server_worker.serve_next());
 
-        let client = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("bind TFTP client");
+        let client =
+            UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind TFTP client");
         client
             .set_read_timeout(Some(Duration::from_secs(3)))
             .expect("set timeout");
@@ -788,7 +788,10 @@ mod tests {
             .send_to(&ack(2), transfer_id)
             .expect("ack final DATA");
 
-        dispatch.join().expect("listener dispatch").expect("serve next");
+        dispatch
+            .join()
+            .expect("listener dispatch")
+            .expect("serve next");
         wait_for_idle(&server);
     }
 
@@ -799,8 +802,8 @@ mod tests {
             .expect("bind TFTP");
         let address = server.local_addr().expect("server address");
         let server_worker = thread::spawn(move || server.serve_next());
-        let client = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("bind TFTP client");
+        let client =
+            UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind TFTP client");
         client
             .set_read_timeout(Some(Duration::from_secs(3)))
             .expect("set timeout");
