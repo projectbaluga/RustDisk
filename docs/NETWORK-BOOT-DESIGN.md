@@ -21,6 +21,9 @@ Define every stage from client firmware to Windows system volume. Separate firmw
 
 Capture actual behavior for every supported hardware profile.
 
+## DHCP packet parser milestone
+RustDisk now has a side-effect-free DHCPv4 BOOTREQUEST parser. It validates the fixed header, message type, option lengths and END markers; supports RFC 2131 option overload; and extracts PXE vendor class, architecture (option 93), UNDI revision (option 94), machine GUID (option 97), and Ethernet locator. It is a parser only: it does not allocate addresses, send replies, or bind UDP ports. See [DHCP parser notes](DHCP-PARSER.md).
+
 ## DHCP modes
 **ProxyDHCP-first:** When an existing DHCP server leases addresses, RustDisk provides PXE boot information without competing to lease addresses. Validate on actual network equipment.
 
