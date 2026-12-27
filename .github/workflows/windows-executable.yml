@@ -34,24 +34,40 @@ jobs:
       - name: Build release executable
         run: cargo build --workspace --locked --release
 
-      - name: Verify server executable
+      - name: Verify and package executable
         shell: pwsh
         run: |
           $exe = "target/release/rustdisk-server.exe"
           if (-not (Test-Path $exe)) {
             throw "Expected executable was not produced: $exe"
           }
-          Get-Item $exe | Format-List Name, Length, FullName
+
           & $exe --version
           if ($LASTEXITCODE -ne 0) {
             throw "rustdisk-server.exe --version failed with exit code $LASTEXITCODE"
           }
 
-      - name: Upload Windows executable
+          & $exe --help | Out-Host
+          if ($LASTEXITCODE -ne 0) {
+            throw "rustdisk-server.exe --help failed with exit code $LASTEXITCODE"
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $exe "dist/RustDisk.exe"
+          Copy-Item README.md dist/README.md
+          Compress-Archive -Path "dist/RustDisk.exe","dist/README.md" -DestinationPath "dist/RustDisk-windows-x64.zip" -Force
+          $hash = (Get-FileHash "dist/RustDisk-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "dist/RustDisk-windows-x64.zip.sha256" -Value "$hash  RustDisk-windows-x64.zip" -NoNewline
+          Get-Item "dist/RustDisk.exe","dist/RustDisk-windows-x64.zip","dist/RustDisk-windows-x64.zip.sha256" | Format-Table Name, Length
+
+      - name: Upload Windows release files
         uses: actions/upload-artifact@v4
         with:
-          name: rustdisk-server-windows-x64
-          path: target/release/rustdisk-server.exe
+          name: RustDisk-windows-x64
+          path: |
+            dist/RustDisk.exe
+            dist/RustDisk-windows-x64.zip
+            dist/RustDisk-windows-x64.zip.sha256
           if-no-files-found: error
           compression-level: 9
-          retention-days: 14
+          retention-days: 30
