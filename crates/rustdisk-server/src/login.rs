@@ -1,8 +1,9 @@
 //! Restricted iSCSI login negotiation for the initial loopback prototype.
 //!
-//! Only unauthenticated login with digest negotiation disabled is supported.
+//! AuthMethod=None is restricted to development use; CHAP-MD5 supports
+//! one-way and optional mutual authentication. Digests remain disabled.
 //! The TCP wrapper enforces loopback peer addresses and binds to 127.0.0.1;
-//! this login mode must never be exposed to an untrusted or shared network.
+//! neither authentication mode is approved for LAN exposure.
 
 use std::collections::BTreeMap;
 
