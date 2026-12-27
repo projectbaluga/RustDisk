@@ -29,20 +29,41 @@ jobs:
       - name: Stage and smoke-test executable
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/rustdisk-server.exe dist/RustDisk.exe
-          if (-not (Test-Path dist/RustDisk.exe)) {
+          $package = "dist/RustDisk-windows-x64"
+          New-Item -ItemType Directory -Force -Path $package | Out-Null
+          Copy-Item target/release/rustdisk-server.exe "$package/RustDisk.exe"
+          Copy-Item README.md "$package/README.md"
+          New-Item -ItemType Directory -Force -Path "$package/docs" | Out-Null
+          Copy-Item docs/server-config.md "$package/docs/server-config.md"
+          Copy-Item docs/TFTP.md "$package/docs/TFTP.md"
+
+          if (-not (Test-Path "$package/RustDisk.exe")) {
             throw "RustDisk.exe was not produced."
           }
-          & dist/RustDisk.exe --version
+          & "$package/RustDisk.exe" --version
           if ($LASTEXITCODE -ne 0) {
             throw "RustDisk.exe version smoke test failed with exit code $LASTEXITCODE."
           }
+          & "$package/RustDisk.exe" --help
+          if ($LASTEXITCODE -ne 0) {
+            throw "RustDisk.exe help smoke test failed with exit code $LASTEXITCODE."
+          }
+          & "$package/RustDisk.exe" invalid-command
+          if ($LASTEXITCODE -eq 0) {
+            throw "RustDisk.exe unexpectedly accepted an invalid command."
+          }
 
-      - name: Upload Windows executable
+          Compress-Archive -Path "$package/*" -DestinationPath "dist/RustDisk-windows-x64.zip" -Force
+          $hash = (Get-FileHash "dist/RustDisk-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "dist/RustDisk-windows-x64.zip.sha256" -Value "$hash  RustDisk-windows-x64.zip" -NoNewline
+          Write-Host "Package SHA-256: $hash"
+
+      - name: Upload Windows release package
         uses: actions/upload-artifact@v4
         with:
           name: RustDisk-windows-x64
-          path: dist/RustDisk.exe
+          path: |
+            dist/RustDisk-windows-x64.zip
+            dist/RustDisk-windows-x64.zip.sha256
           if-no-files-found: error
           retention-days: 14
