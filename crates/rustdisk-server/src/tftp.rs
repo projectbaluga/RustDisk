@@ -586,10 +586,7 @@ mod tests {
     impl TestAssets {
         fn new() -> Self {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "rustdisk-tftp-{}-{id}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir().join(format!("rustdisk-tftp-{}-{id}", std::process::id()));
             fs::create_dir_all(&root).expect("create asset root");
             Self { root }
         }
@@ -804,9 +801,15 @@ mod tests {
         let mut response = [0_u8; 128];
         let (length, _) = client.recv_from(&mut response).expect("receive error");
         assert_eq!(u16::from_be_bytes([response[0], response[1]]), OP_ERROR);
-        assert_eq!(u16::from_be_bytes([response[2], response[3]]), ERROR_ACCESS_VIOLATION);
+        assert_eq!(
+            u16::from_be_bytes([response[2], response[3]]),
+            ERROR_ACCESS_VIOLATION
+        );
         assert!(length > 4);
         assert!(!assets.root.join("upload.bin").exists());
-        server_worker.join().expect("listener dispatch").expect("serve next");
+        server_worker
+            .join()
+            .expect("listener dispatch")
+            .expect("serve next");
     }
 }
