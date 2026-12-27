@@ -384,11 +384,14 @@ impl DhcpV4Request {
         parse_pxe_vendor_options(data).map(Some)
     }
 
-    /// Returns a PXE boot-server request for DHCPREQUEST/DHCPINFORM packets
-    /// that carry a PXE boot item in encapsulated option 43.
+    /// Decodes a PXE boot-server discovery request from DHCPREQUEST or
+    /// DHCPINFORM packets after the caller has confirmed the PXE discovery
+    /// endpoint rather than the ordinary DHCP lease endpoint.
     ///
-    /// The layer MSB marks a credentials request. RustDisk only classifies
-    /// this request here; it does not implement PXE credentials/authentication.
+    /// Option 43 is optional; when option 71 is absent the PXE default is
+    /// server type 0, layer 0. The layer MSB marks a credentials request.
+    /// RustDisk only classifies this request; it does not implement PXE
+    /// credentials/authentication.
     pub fn pxe_boot_server_request(&self) -> Result<Option<PxeBootServerRequest>, DhcpError> {
         let message_type = self.message_type()?;
         if !matches!(
@@ -401,9 +404,7 @@ impl DhcpV4Request {
         let Some(identity) = self.pxe_client_identity()? else {
             return Ok(None);
         };
-        let Some(vendor_options) = self.pxe_vendor_options()? else {
-            return Ok(None);
-        };
+        let vendor_options = self.pxe_vendor_options()?.unwrap_or_default();
         let boot_item = vendor_options.boot_item.unwrap_or_default();
 
         if boot_item.is_credentials_request()
@@ -917,10 +918,9 @@ mod tests {
     }
 
     #[test]
-    fn defaults_missing_boot_menu_item_to_type_zero_layer_zero() {
+    fn defaults_missing_boot_menu_item_and_option43_to_type_zero_layer_zero() {
         let mut options = pxe_options();
         options[0] = (53, vec![3]);
-        options.push((43, encode_pxe_vendor(&[(6, &[0])])));
         let borrowed = options
             .iter()
             .map(|(code, value)| (*code, value.as_slice()))
