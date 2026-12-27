@@ -32,6 +32,7 @@ const PXE_SUBOPTION_DISCOVERY_CONTROL: u8 = 6;
 const PXE_SUBOPTION_BOOT_SERVERS: u8 = 8;
 const PXE_SUBOPTION_BOOT_MENU: u8 = 9;
 const PXE_SUBOPTION_BOOT_MENU_PROMPT: u8 = 10;
+const PXE_SUBOPTION_CREDENTIAL_TYPES: u8 = 12;
 const PXE_SUBOPTION_BOOT_ITEM: u8 = 71;
 const PXE_SUBOPTION_END: u8 = 255;
 const PXE_BOOT_ITEM_CREDENTIALS_FLAG: u16 = 0x8000;
@@ -95,6 +96,7 @@ pub enum DhcpError {
     UnsupportedNetworkInterface(u8),
     InvalidPxeMachineIdentifier,
     InvalidPxeVendorOptions,
+    MissingPxeCredentialTypes,
     DuplicatePxeVendorSuboption(u8),
     InvalidPxeVendorSuboptionLength(u8),
 }
@@ -153,6 +155,9 @@ impl fmt::Display for DhcpError {
                 .write_str("PXE machine identifier option 97 is not a supported 16-byte GUID"),
             Self::InvalidPxeVendorOptions => {
                 formatter.write_str("PXE vendor option 43 is malformed")
+            }
+            Self::MissingPxeCredentialTypes => {
+                formatter.write_str("PXE credentials request is missing suboption 12")
             }
             Self::DuplicatePxeVendorSuboption(code) => {
                 write!(formatter, "PXE vendor suboption {code} appears more than once")
@@ -397,6 +402,13 @@ impl DhcpV4Request {
             return Ok(None);
         };
 
+        if boot_item.is_credentials_request()
+            && message_type == DhcpMessageType::Request
+            && vendor_options.credential_types.is_none()
+        {
+            return Err(DhcpError::MissingPxeCredentialTypes);
+        }
+
         Ok(Some(PxeBootServerRequest {
             identity,
             boot_item,
@@ -437,6 +449,7 @@ pub struct PxeVendorOptions {
     pub boot_servers: Option<Vec<PxeBootServer>>,
     pub boot_menu: Option<Vec<PxeBootMenuEntry>>,
     pub boot_menu_prompt: Option<PxeBootMenuPrompt>,
+    pub credential_types: Option<Vec<u8>>,
     pub boot_item: Option<PxeBootMenuItem>,
     pub unknown_suboptions: BTreeMap<u8, Vec<Vec<u8>>>,
 }
@@ -538,6 +551,7 @@ fn parse_pxe_vendor_options(data: &[u8]) -> Result<PxeVendorOptions, DhcpError> 
                         | PXE_SUBOPTION_BOOT_SERVERS
                         | PXE_SUBOPTION_BOOT_MENU
                         | PXE_SUBOPTION_BOOT_MENU_PROMPT
+                        | PXE_SUBOPTION_CREDENTIAL_TYPES
                         | PXE_SUBOPTION_BOOT_ITEM
                 ) && singleton_suboptions.insert(code, ()).is_some()
                 {
@@ -618,6 +632,12 @@ fn parse_pxe_vendor_options(data: &[u8]) -> Result<PxeVendorOptions, DhcpError> 
                             timeout_seconds: value[0],
                             prompt: value[1..].to_vec(),
                         });
+                    }
+                    PXE_SUBOPTION_CREDENTIAL_TYPES => {
+                        if value.is_empty() || value.len() % 4 != 0 {
+                            return Err(DhcpError::InvalidPxeVendorSuboptionLength(code));
+                        }
+                        parsed.credential_types = Some(value.to_vec());
                     }
                     PXE_SUBOPTION_BOOT_ITEM => {
                         if value.len() != 4 {
@@ -863,8 +883,11 @@ mod tests {
 
         let credential_item = [0, 0, 0x80, 0];
         let mut options = pxe_options();
-        options[0] = (53, vec![8]);
-        options.push((43, encode_pxe_vendor(&[(71, &credential_item)])));
+        options[0] = (53, vec![3]);
+        options.push((
+            43,
+            encode_pxe_vendor(&[(12, &[0, 0, 0, 1]), (71, &credential_item)]),
+        ));
         let borrowed = options
             .iter()
             .map(|(code, value)| (*code, value.as_slice()))
@@ -877,6 +900,20 @@ mod tests {
             .expect("PXE boot item");
         assert_eq!(discovery.boot_item.layer(), 0);
         assert!(discovery.boot_item.is_credentials_request());
+
+        let mut options = pxe_options();
+        options[0] = (53, vec![3]);
+        options.push((43, encode_pxe_vendor(&[(71, &credential_item)])));
+        let borrowed = options
+            .iter()
+            .map(|(code, value)| (*code, value.as_slice()))
+            .collect::<Vec<_>>();
+        let request = DhcpV4Request::parse(&build_request(&borrowed))
+            .expect("outer credentials request is valid");
+        assert_eq!(
+            request.pxe_boot_server_request(),
+            Err(DhcpError::MissingPxeCredentialTypes)
+        );
     }
 
     #[test]
