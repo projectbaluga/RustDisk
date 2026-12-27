@@ -215,6 +215,17 @@ pub struct DhcpV4Request {
     options: BTreeMap<u8, Vec<Vec<u8>>>,
 }
 
+/// Static settings for one PXE Boot Server ACK response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PxeBootServiceAckConfig {
+    /// IP address identifying the responding boot service in option 54.
+    pub server_identifier: Ipv4Addr,
+    /// IP address of the TFTP next-server placed in siaddr.
+    pub next_server: Ipv4Addr,
+    /// Relative boot artifact path placed in the BOOTP file field and option 67.
+    pub boot_file_name: String,
+}
+
 impl DhcpV4Request {
     /// Parses one bounded DHCPv4 BOOTREQUEST packet.
     ///
@@ -443,17 +454,6 @@ impl DhcpV4Request {
         }))
     }
 
-
-/// Static settings for one PXE Boot Server ACK response.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PxeBootServiceAckConfig {
-    /// IP address identifying the responding boot service in option 54.
-    pub server_identifier: Ipv4Addr,
-    /// IP address of the TFTP next-server placed in siaddr.
-    pub next_server: Ipv4Addr,
-    /// Relative boot artifact path placed in the BOOTP file field and option 67.
-    pub boot_file_name: String,
-}
 
     /// Builds a PXE Boot Server ACK after the caller has confirmed that the
     /// packet arrived on the PXE discovery endpoint, not the ordinary DHCP
