@@ -1206,6 +1206,144 @@ mod tests {
     }
 
     #[test]
+    fn builds_pxe_boot_server_ack_without_assigning_a_new_client_address() {
+        let boot_item = [0, 0, 0, 2];
+        let mut options = pxe_options();
+        options[0] = (53, vec![3]);
+        options.push((43, encode_pxe_vendor(&[(71, &boot_item)])));
+        let borrowed = options
+            .iter()
+            .map(|(code, value)| (*code, value.as_slice()))
+            .collect::<Vec<_>>();
+        let mut packet = build_request(&borrowed);
+        packet[3] = 2;
+        packet[12..16].copy_from_slice(&[192, 0, 2, 50]);
+        packet[24..28].copy_from_slice(&[192, 0, 2, 1]);
+
+        let request = DhcpV4Request::parse(&packet).expect("valid PXE discovery request");
+        let reply = request
+            .build_pxe_boot_server_ack(&super::PxeBootServiceAckConfig {
+                server_identifier: Ipv4Addr::new(192, 0, 2, 5),
+                next_server: Ipv4Addr::new(192, 0, 2, 6),
+                boot_file_name: "boot/uefi/bootx64.efi".to_owned(),
+            })
+            .expect("build PXE ACK");
+
+        assert_eq!(reply[0], 2);
+        assert_eq!(reply[1], 1);
+        assert_eq!(reply[2], 6);
+        assert_eq!(reply[3], 2);
+        assert_eq!(&reply[4..8], &0x1234_5678_u32.to_be_bytes());
+        assert_eq!(&reply[10..12], &0x8000_u16.to_be_bytes());
+        assert_eq!(&reply[12..16], &[0, 0, 0, 0]);
+        assert_eq!(&reply[16..20], &[192, 0, 2, 50]);
+        assert_eq!(&reply[20..24], &[192, 0, 2, 6]);
+        assert_eq!(&reply[24..28], &[192, 0, 2, 1]);
+        assert_eq!(&reply[28..34], &[0x02, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            &reply[108..108 + "boot/uefi/bootx64.efi".len()],
+            b"boot/uefi/bootx64.efi"
+        );
+        assert_eq!(&reply[236..240], &[99, 130, 83, 99]);
+
+        let reply_options =
+            super::parse_option_field(&reply[240..]).expect("parse generated DHCP options");
+        let option = |code: u8| {
+            reply_options
+                .iter()
+                .find(|(option_code, _)| *option_code == code)
+                .map(|(_, value)| value.as_slice())
+        };
+        assert_eq!(option(53), Some(&[5][..]));
+        assert_eq!(option(54), Some(&[192, 0, 2, 5][..]));
+        assert_eq!(option(60), Some(b"PXEClient:Arch:00009:UNDI:003016".as_slice()));
+        assert_eq!(option(93), Some(&[0, 9, 0, 0][..]));
+        assert_eq!(option(94), Some(&[1, 3, 16][..]));
+        assert_eq!(option(67), Some(b"boot/uefi/bootx64.efi".as_slice()));
+
+        let machine_id = option(97).expect("PXE machine identifier option");
+        assert_eq!(machine_id.len(), 17);
+        assert_eq!(machine_id[0], 0);
+        let vendor = super::parse_pxe_vendor_options(
+            option(43).expect("PXE vendor option"),
+        )
+        .expect("parse PXE vendor option");
+        assert_eq!(
+            vendor.boot_item,
+            Some(super::PxeBootMenuItem {
+                server_type: 0,
+                raw_layer: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_pxe_ack_addresses_filenames_and_credentials_requests() {
+        let mut options = pxe_options();
+        options[0] = (53, vec![3]);
+        options.push((43, encode_pxe_vendor(&[(71, &[0, 0, 0, 0])])));
+        let borrowed = options
+            .iter()
+            .map(|(code, value)| (*code, value.as_slice()))
+            .collect::<Vec<_>>();
+        let mut packet = build_request(&borrowed);
+        packet[12..16].copy_from_slice(&[192, 0, 2, 50]);
+        let request = DhcpV4Request::parse(&packet).expect("valid PXE request");
+        let config = super::PxeBootServiceAckConfig {
+            server_identifier: Ipv4Addr::new(192, 0, 2, 5),
+            next_server: Ipv4Addr::new(192, 0, 2, 6),
+            boot_file_name: "../secret.efi".to_owned(),
+        };
+        assert_eq!(
+            request.build_pxe_boot_server_ack(&config),
+            Err(DhcpError::InvalidBootFileName)
+        );
+
+        let mut bad_address_config = config.clone();
+        bad_address_config.boot_file_name = "bootx64.efi".to_owned();
+        bad_address_config.next_server = Ipv4Addr::UNSPECIFIED;
+        assert_eq!(
+            request.build_pxe_boot_server_ack(&bad_address_config),
+            Err(DhcpError::InvalidBootServerAddress)
+        );
+
+        let mut no_client_address = packet.clone();
+        no_client_address[12..16].copy_from_slice(&[0, 0, 0, 0]);
+        let no_ip_request =
+            DhcpV4Request::parse(&no_client_address).expect("PXE request without ciaddr");
+        assert_eq!(
+            no_ip_request.build_pxe_boot_server_ack(&bad_address_config),
+            Err(DhcpError::ClientAddressMissing)
+        );
+
+        let credential_item = [0, 0, 0x80, 0];
+        let credential_types = [0, 0, 0, 1];
+        let mut credential_options = pxe_options();
+        credential_options[0] = (53, vec![3]);
+        credential_options.push((
+            43,
+            encode_pxe_vendor(&[(12, &credential_types), (71, &credential_item)]),
+        ));
+        let credential_borrowed = credential_options
+            .iter()
+            .map(|(code, value)| (*code, value.as_slice()))
+            .collect::<Vec<_>>();
+        let mut credential_packet = build_request(&credential_borrowed);
+        credential_packet[12..16].copy_from_slice(&[192, 0, 2, 50]);
+        let credential_request =
+            DhcpV4Request::parse(&credential_packet).expect("valid credentials discovery");
+        let safe_config = super::PxeBootServiceAckConfig {
+            server_identifier: Ipv4Addr::new(192, 0, 2, 5),
+            next_server: Ipv4Addr::new(192, 0, 2, 6),
+            boot_file_name: "bootx64.efi".to_owned(),
+        };
+        assert_eq!(
+            credential_request.build_pxe_boot_server_ack(&safe_config),
+            Err(DhcpError::PxeCredentialsUnsupported)
+        );
+    }
+
+    #[test]
     fn parses_boot_request_header_and_dhcp_message_type() {
         let packet = build_request(&[(53, &[1])]);
         let request = DhcpV4Request::parse(&packet).expect("valid DHCP discover");
