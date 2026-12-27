@@ -115,9 +115,8 @@ impl fmt::Display for DhcpError {
             Self::DuplicateOption(code) => {
                 write!(formatter, "DHCP option {code} appears more than once")
             }
-            Self::InvalidOptionOverload => formatter.write_str(
-                "DHCP option overload is malformed or appears in an overloaded field",
-            ),
+            Self::InvalidOptionOverload => formatter
+                .write_str("DHCP option overload is malformed or appears in an overloaded field"),
             Self::MissingMessageType => {
                 formatter.write_str("DHCP request is missing message type option 53")
             }
@@ -127,18 +126,18 @@ impl fmt::Display for DhcpError {
             Self::MissingPxeOption(code) => {
                 write!(formatter, "PXE client is missing required option {code}")
             }
-            Self::InvalidPxeArchitecture => formatter.write_str(
-                "PXE architecture option 93 must contain one or more 16-bit values",
-            ),
-            Self::UnsupportedHardwareType => formatter.write_str(
-                "initial PXE profile supports Ethernet hardware addresses of six bytes",
-            ),
+            Self::InvalidPxeArchitecture => formatter
+                .write_str("PXE architecture option 93 must contain one or more 16-bit values"),
+            Self::UnsupportedHardwareType => formatter
+                .write_str("initial PXE profile supports Ethernet hardware addresses of six bytes"),
             Self::UnsupportedNetworkInterface(value) => {
-                write!(formatter, "PXE network interface type {value} is not supported")
+                write!(
+                    formatter,
+                    "PXE network interface type {value} is not supported"
+                )
             }
-            Self::InvalidPxeMachineIdentifier => formatter.write_str(
-                "PXE machine identifier option 97 is not a supported 16-byte GUID",
-            ),
+            Self::InvalidPxeMachineIdentifier => formatter
+                .write_str("PXE machine identifier option 97 is not a supported 16-byte GUID"),
         }
     }
 }
@@ -194,7 +193,10 @@ impl DhcpV4Request {
 
         if overload & OPTION_OVERLOAD_FILE != 0 {
             let file_options = parse_option_field(&packet[108..236])?;
-            if file_options.iter().any(|(code, _)| *code == OPTION_OVERLOAD) {
+            if file_options
+                .iter()
+                .any(|(code, _)| *code == OPTION_OVERLOAD)
+            {
                 return Err(DhcpError::InvalidOptionOverload);
             }
             append_options(&mut options, &mut option_count, file_options)?;
@@ -202,7 +204,10 @@ impl DhcpV4Request {
 
         if overload & OPTION_OVERLOAD_SNAME != 0 {
             let sname_options = parse_option_field(&packet[44..108])?;
-            if sname_options.iter().any(|(code, _)| *code == OPTION_OVERLOAD) {
+            if sname_options
+                .iter()
+                .any(|(code, _)| *code == OPTION_OVERLOAD)
+            {
                 return Err(DhcpError::InvalidOptionOverload);
             }
             append_options(&mut options, &mut option_count, sname_options)?;
@@ -222,12 +227,7 @@ impl DhcpV4Request {
             client_ip_address: Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]),
             your_ip_address: Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]),
             server_ip_address: Ipv4Addr::new(packet[20], packet[21], packet[22], packet[23]),
-            relay_agent_ip_address: Ipv4Addr::new(
-                packet[24],
-                packet[25],
-                packet[26],
-                packet[27],
-            ),
+            relay_agent_ip_address: Ipv4Addr::new(packet[24], packet[25], packet[26], packet[27]),
             client_hardware_address,
             options,
         };
@@ -284,9 +284,7 @@ impl DhcpV4Request {
 
         let architecture_data = self
             .unique_option(OPTION_PXE_CLIENT_ARCHITECTURE)?
-            .ok_or(DhcpError::MissingPxeOption(
-                OPTION_PXE_CLIENT_ARCHITECTURE,
-            ))?;
+            .ok_or(DhcpError::MissingPxeOption(OPTION_PXE_CLIENT_ARCHITECTURE))?;
         if architecture_data.is_empty() || architecture_data.len() % 2 != 0 {
             return Err(DhcpError::InvalidPxeArchitecture);
         }
@@ -306,9 +304,7 @@ impl DhcpV4Request {
             ));
         }
         if interface_data[0] != PXE_NETWORK_INTERFACE_UNDI {
-            return Err(DhcpError::UnsupportedNetworkInterface(
-                interface_data[0],
-            ));
+            return Err(DhcpError::UnsupportedNetworkInterface(interface_data[0]));
         }
 
         let guid_data = self
@@ -527,8 +523,8 @@ mod tests {
         assert_eq!(
             identity.machine_guid,
             [
-                0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC,
-                0xED, 0xFE, 0x0F,
+                0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED,
+                0xFE, 0x0F,
             ]
         );
         assert!(identity.supports_efi_x86_64());
@@ -702,9 +698,6 @@ mod tests {
         packet[24..28].copy_from_slice(&[192, 0, 2, 1]);
         let request = DhcpV4Request::parse(&packet).expect("valid DHCP request");
         assert_eq!(request.client_ip_address, Ipv4Addr::new(192, 0, 2, 10));
-        assert_eq!(
-            request.relay_agent_ip_address,
-            Ipv4Addr::new(192, 0, 2, 1)
-        );
+        assert_eq!(request.relay_agent_ip_address, Ipv4Addr::new(192, 0, 2, 1));
     }
 }
