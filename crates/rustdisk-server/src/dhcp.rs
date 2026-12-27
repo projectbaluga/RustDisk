@@ -498,10 +498,7 @@ impl DhcpV4Request {
             ))?;
 
         let mut vendor_options = Vec::with_capacity(7);
-        vendor_options.extend_from_slice(&[
-            PXE_SUBOPTION_BOOT_ITEM,
-            4,
-        ]);
+        vendor_options.extend_from_slice(&[PXE_SUBOPTION_BOOT_ITEM, 4]);
         vendor_options.extend_from_slice(&discovery.boot_item.server_type.to_be_bytes());
         vendor_options.extend_from_slice(&discovery.boot_item.layer().to_be_bytes());
         vendor_options.push(PXE_SUBOPTION_END);
@@ -511,7 +508,11 @@ impl DhcpV4Request {
         append_dhcp_option(&mut options, 54, &config.server_identifier.octets())?;
         append_dhcp_option(&mut options, OPTION_VENDOR_CLASS_IDENTIFIER, vendor_class)?;
         append_dhcp_option(&mut options, OPTION_PXE_CLIENT_ARCHITECTURE, architecture)?;
-        append_dhcp_option(&mut options, OPTION_PXE_CLIENT_NETWORK_INTERFACE, network_interface)?;
+        append_dhcp_option(
+            &mut options,
+            OPTION_PXE_CLIENT_NETWORK_INTERFACE,
+            network_interface,
+        )?;
 
         let mut machine_identifier = [0_u8; 17];
         machine_identifier[1..].copy_from_slice(&discovery.identity.machine_guid);
@@ -520,7 +521,11 @@ impl DhcpV4Request {
             OPTION_PXE_CLIENT_MACHINE_IDENTIFIER,
             &machine_identifier,
         )?;
-        append_dhcp_option(&mut options, OPTION_VENDOR_SPECIFIC_INFORMATION, &vendor_options)?;
+        append_dhcp_option(
+            &mut options,
+            OPTION_VENDOR_SPECIFIC_INFORMATION,
+            &vendor_options,
+        )?;
         append_dhcp_option(
             &mut options,
             OPTION_BOOTFILE_NAME,
@@ -552,8 +557,7 @@ impl DhcpV4Request {
         reply[28..44].copy_from_slice(&self.client_hardware_address);
         reply[108..108 + config.boot_file_name.len()]
             .copy_from_slice(config.boot_file_name.as_bytes());
-        reply[DHCP_FIXED_HEADER_BYTES..DHCP_OPTIONS_OFFSET]
-            .copy_from_slice(&DHCP_MAGIC_COOKIE);
+        reply[DHCP_FIXED_HEADER_BYTES..DHCP_OPTIONS_OFFSET].copy_from_slice(&DHCP_MAGIC_COOKIE);
         reply[DHCP_OPTIONS_OFFSET..].copy_from_slice(&options);
         Ok(reply)
     }
@@ -662,18 +666,16 @@ fn validate_boot_file_name(filename: &str) -> Result<(), DhcpError> {
         || filename.contains('\\')
         || filename.contains(':')
         || filename.starts_with('/')
-        || filename.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+        || filename
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
     {
         return Err(DhcpError::InvalidBootFileName);
     }
     Ok(())
 }
 
-fn append_dhcp_option(
-    destination: &mut Vec<u8>,
-    code: u8,
-    value: &[u8],
-) -> Result<(), DhcpError> {
+fn append_dhcp_option(destination: &mut Vec<u8>, code: u8, value: &[u8]) -> Result<(), DhcpError> {
     let length = u8::try_from(value.len()).map_err(|_| DhcpError::InvalidOptionLength(code))?;
     destination.push(code);
     destination.push(length);
@@ -1256,7 +1258,10 @@ mod tests {
         };
         assert_eq!(option(53), Some(&[5][..]));
         assert_eq!(option(54), Some(&[192, 0, 2, 5][..]));
-        assert_eq!(option(60), Some(b"PXEClient:Arch:00009:UNDI:003016".as_slice()));
+        assert_eq!(
+            option(60),
+            Some(b"PXEClient:Arch:00009:UNDI:003016".as_slice())
+        );
         assert_eq!(option(93), Some(&[0, 9, 0, 0][..]));
         assert_eq!(option(94), Some(&[1, 3, 16][..]));
         assert_eq!(option(67), Some(b"boot/uefi/bootx64.efi".as_slice()));
@@ -1264,10 +1269,8 @@ mod tests {
         let machine_id = option(97).expect("PXE machine identifier option");
         assert_eq!(machine_id.len(), 17);
         assert_eq!(machine_id[0], 0);
-        let vendor = super::parse_pxe_vendor_options(
-            option(43).expect("PXE vendor option"),
-        )
-        .expect("parse PXE vendor option");
+        let vendor = super::parse_pxe_vendor_options(option(43).expect("PXE vendor option"))
+            .expect("parse PXE vendor option");
         assert_eq!(
             vendor.boot_item,
             Some(super::PxeBootMenuItem {
