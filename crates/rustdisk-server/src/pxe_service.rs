@@ -14,8 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::dhcp::{
-    DhcpError, DhcpV4Request, PxeBootServiceAckConfig, PxeBootServerRequest,
-    PxeClientIdentity,
+    DhcpError, DhcpV4Request, PxeBootServerRequest, PxeBootServiceAckConfig, PxeClientIdentity,
 };
 
 const PXE_BOOT_SERVICE_PORT: u16 = 4011;
@@ -41,16 +40,14 @@ pub struct PxeClientProfile {
 
 impl PxeClientProfile {
     fn validate(&self) -> Result<(), PxeProxyDhcpError> {
-        if self.hardware_address.iter().all(|byte| *byte == 0)
-            || self.hardware_address[0] & 1 != 0
+        if self.hardware_address.iter().all(|byte| *byte == 0) || self.hardware_address[0] & 1 != 0
         {
             return Err(PxeProxyDhcpError::InvalidClientHardwareAddress);
         }
         if self.machine_guid.iter().all(|byte| *byte == 0) {
             return Err(PxeProxyDhcpError::InvalidClientMachineGuid);
         }
-        if self.supported_architectures.is_empty()
-            || self.supported_architectures.len() > 32
+        if self.supported_architectures.is_empty() || self.supported_architectures.len() > 32
         {
             return Err(PxeProxyDhcpError::InvalidArchitectureList);
         }
@@ -180,7 +177,10 @@ impl fmt::Display for PxeProxyDhcpError {
                 write!(formatter, "PXE boot asset does not exist: {path}")
             }
             Self::AssetOutsideRoot(path) => {
-                write!(formatter, "PXE boot asset resolves outside the TFTP root: {path}")
+                write!(
+                    formatter,
+                    "PXE boot asset resolves outside the TFTP root: {path}"
+                )
             }
             Self::AssetNotRegularFile(path) => {
                 write!(formatter, "PXE boot asset is not a regular file: {path}")
@@ -311,8 +311,7 @@ impl PxeProxyDhcpServer {
         }
 
         let request = DhcpV4Request::parse(packet).ok()?;
-        if request.client_ip_address != peer_ip
-            || !request.relay_agent_ip_address.is_unspecified()
+        if request.client_ip_address != peer_ip || !request.relay_agent_ip_address.is_unspecified()
         {
             return None;
         }
@@ -322,7 +321,9 @@ impl PxeProxyDhcpServer {
             return None;
         }
 
-        let profile = self.clients.resolve(&discovery.identity, discovery.boot_item)?;
+        let profile = self
+            .clients
+            .resolve(&discovery.identity, discovery.boot_item)?;
         let reply_config = PxeBootServiceAckConfig {
             server_identifier: self.server_identifier,
             next_server: self.next_server,
@@ -461,10 +462,8 @@ mod tests {
     impl TestAssets {
         fn new() -> Self {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "rustdisk-pxebs-{}-{id}",
-                std::process::id()
-            ));
+            let root =
+                std::env::temp_dir().join(format!("rustdisk-pxebs-{}-{id}", std::process::id()));
             fs::create_dir_all(root.join("boot/uefi")).expect("create asset tree");
             fs::write(root.join("boot/uefi/bootx64.efi"), b"EFI boot artifact")
                 .expect("write boot file");
@@ -482,8 +481,8 @@ mod tests {
         PxeClientProfile {
             hardware_address: [0x02, 0, 0, 0, 0, 1],
             machine_guid: [
-                0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC,
-                0xED, 0xFE, 0x0F,
+                0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED,
+                0xFE, 0x0F,
             ],
             supported_architectures: vec![9],
             boot_server_type: 0,
@@ -510,8 +509,8 @@ mod tests {
         packet[236..240].copy_from_slice(&[99, 130, 83, 99]);
 
         let machine_guid = [
-            0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC,
-            0xED, 0xFE, 0x0F,
+            0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED,
+            0xFE, 0x0F,
         ];
         let mut machine_identifier = vec![0];
         machine_identifier.extend_from_slice(&machine_guid);
@@ -544,7 +543,11 @@ mod tests {
             .pxe_boot_server_request()
             .expect("parse PXE boot service request")
             .expect("PXE boot service request");
-        assert!(profiles.resolve(&discovery.identity, discovery.boot_item).is_some());
+        assert!(
+            profiles
+                .resolve(&discovery.identity, discovery.boot_item)
+                .is_some()
+        );
 
         let mut wrong_mac = discovery.identity.clone();
         wrong_mac.hardware_address[5] = 2;
@@ -556,9 +559,11 @@ mod tests {
 
         let mut wrong_architecture = discovery.identity.clone();
         wrong_architecture.architecture_types = vec![0];
-        assert!(profiles
-            .resolve(&wrong_architecture, discovery.boot_item)
-            .is_none());
+        assert!(
+            profiles
+                .resolve(&wrong_architecture, discovery.boot_item)
+                .is_none()
+        );
 
         let mut wrong_layer = discovery.boot_item;
         wrong_layer.raw_layer = 1;
@@ -691,7 +696,10 @@ mod tests {
             registry(),
         )
         .expect("bind test ProxyDHCP");
-        assert_eq!(server.local_addr().expect("listener address").ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            server.local_addr().expect("listener address").ip(),
+            Ipv4Addr::LOCALHOST
+        );
 
         let request = boot_server_request();
         let reply = server
@@ -705,21 +713,24 @@ mod tests {
             fs::canonicalize(&assets.root).expect("canonical TFTP root")
         );
 
-        assert!(server
-            .prepare_reply(&request, SocketAddr::from(([192, 0, 2, 51], 68)))
-            .is_none());
-        assert!(server
-            .prepare_reply(&request, SocketAddr::from(([192, 0, 2, 50], 4011)))
-            .is_none());
+        assert!(
+            server
+                .prepare_reply(&request, SocketAddr::from(([192, 0, 2, 51], 68)))
+                .is_none()
+        );
+        assert!(
+            server
+                .prepare_reply(&request, SocketAddr::from(([192, 0, 2, 50], 4011)))
+                .is_none()
+        );
 
         let mut relayed_request = request.clone();
         relayed_request[24..28].copy_from_slice(&[192, 0, 2, 1]);
-        assert!(server
-            .prepare_reply(
-                &relayed_request,
-                SocketAddr::from(([192, 0, 2, 50], 68))
-            )
-            .is_none());
+        assert!(
+            server
+                .prepare_reply(&relayed_request, SocketAddr::from(([192, 0, 2, 50], 68)))
+                .is_none()
+        );
     }
 
     #[test]
@@ -741,8 +752,11 @@ mod tests {
 
     #[test]
     fn local_listener_does_not_bind_dhcp_server_port() {
-        let socket = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("test UDP socket");
-        assert_ne!(socket.local_addr().expect("local address").port(), DHCP_SERVER_PORT);
+        let socket =
+            UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("test UDP socket");
+        assert_ne!(
+            socket.local_addr().expect("local address").port(),
+            DHCP_SERVER_PORT
+        );
     }
 }
