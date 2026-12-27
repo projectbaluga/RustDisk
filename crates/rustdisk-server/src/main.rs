@@ -1,5 +1,6 @@
 use std::env;
 use std::fs::OpenOptions;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use rustdisk_server::iscsi_tcp::LoopbackIscsiListener;
 use rustdisk_server::login::LoginPolicy;
 use rustdisk_server::scsi::ScsiTarget;
 use rustdisk_server::server_config::{AuthenticationMode, ServerConfig};
+use rustdisk_server::tftp::TftpServer;
 
 const USAGE: &str = "RustDisk server
 
@@ -20,6 +22,7 @@ USAGE:
     rustdisk-server --version
     rustdisk-server inspect-image <IMAGE_PATH> [LOGICAL_BLOCK_SIZE]
     rustdisk-server create-image <IMAGE_PATH> <SIZE_BYTES> [LOGICAL_BLOCK_SIZE]
+    rustdisk-server serve-tftp <BIND_IP:PORT> <ASSET_ROOT> [MAX_FILE_SIZE_BYTES]
     rustdisk-server validate-config <CONFIG_PATH>
     rustdisk-server serve-loopback-config <CONFIG_PATH>
     rustdisk-server chap-provision-initiator <TARGET_IQN> <INITIATOR_IQN>
@@ -28,6 +31,7 @@ USAGE:
 COMMANDS:
     inspect-image   Validate and display a raw disk image
     create-image    Create a new, zero-filled sparse raw disk image
+    serve-tftp      Serve read-only boot assets on an explicit IPv4 address
     validate-config Check config, storage, and protected credentials
     serve-loopback-config  Serve configured clients on 127.0.0.1
     chap-provision-initiator Generate and store a per-initiator CHAP secret
@@ -41,7 +45,7 @@ LOGICAL_BLOCK_SIZE defaults to 512 bytes. Image creation never overwrites an
 existing path. serve-loopback remains an unauthenticated development mode. serve-loopback-config
 supports AuthMethod=None or Windows Credential Manager-backed CHAP; both bind
 to 127.0.0.1 only and are not suitable for LAN use. The configured service
-accepts up to 32 concurrent sessions. See docs/server-config.md for details.";
+accepts up to 32 concurrent sessions. TFTP serves read-only files from a confined asset root, requires an explicit local IPv4 bind address, and must be used only on a controlled network. See docs/server-config.md and docs/TFTP.md for details.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -63,6 +67,11 @@ enum Command {
         target_name: String,
         port: u16,
         logical_block_size: u32,
+    },
+    ServeTftp {
+        bind_address: SocketAddr,
+        asset_root: PathBuf,
+        max_file_size_bytes: u64,
     },
     ValidateConfig {
         path: PathBuf,
@@ -135,6 +144,33 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 path: PathBuf::from(path),
                 size_bytes,
                 logical_block_size,
+            })
+        }
+        "serve-tftp" => {
+            let bind_address = args
+                .next()
+                .ok_or_else(|| "serve-tftp requires an explicit BIND_IP:PORT".to_owned())?
+                .parse::<SocketAddr>()
+                .map_err(|_| "BIND_IP:PORT must be a valid socket address".to_owned())?;
+            let asset_root = args
+                .next()
+                .ok_or_else(|| "serve-tftp requires an asset root directory".to_owned())?;
+            let max_file_size_bytes = args
+                .next()
+                .map(|value| value.parse::<u64>())
+                .transpose()
+                .map_err(|_| "maximum file size must be a positive integer".to_owned())?
+                .unwrap_or(512 * 1024 * 1024);
+            if max_file_size_bytes == 0 {
+                return Err("maximum file size must be greater than zero".to_owned());
+            }
+            if args.next().is_some() {
+                return Err("too many arguments for serve-tftp".to_owned());
+            }
+            Ok(Command::ServeTftp {
+                bind_address,
+                asset_root: PathBuf::from(asset_root),
+                max_file_size_bytes,
             })
         }
         "validate-config" => {
@@ -383,6 +419,25 @@ fn run(command: Command) -> Result<(), String> {
             println!("Logical block size: {logical_block_size} bytes");
             println!("Existing files are never overwritten.");
             Ok(())
+        }
+        Command::ServeTftp {
+            bind_address,
+            asset_root,
+            max_file_size_bytes,
+        } => {
+            let server = TftpServer::bind(bind_address, &asset_root, max_file_size_bytes)
+                .map_err(|error| format!("could not start RustDisk TFTP service: {error}"))?;
+            let address = server
+                .local_addr()
+                .map_err(|error| format!("could not inspect TFTP listener address: {error}"))?;
+            println!("RustDisk read-only TFTP service listening on {address}");
+            println!("Asset root: {}", asset_root.display());
+            println!("Maximum file size: {max_file_size_bytes} bytes");
+            println!("Maximum concurrent transfers: 32");
+            println!("Access: unauthenticated, read-only; publish only non-secret boot assets on a controlled network.");
+            server
+                .serve_forever()
+                .map_err(|error| format!("RustDisk TFTP service failed: {error}"))
         }
         Command::ValidateConfig { path } => {
             let config = ServerConfig::load(&path)
@@ -687,6 +742,55 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("remove validation directory");
+    }
+
+    #[test]
+    fn parses_tftp_service_with_explicit_ipv4_bind_and_default_limit() {
+        assert_eq!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "serve-tftp",
+                "192.168.10.2:69",
+                "boot-assets"
+            ])),
+            Ok(Command::ServeTftp {
+                bind_address: "192.168.10.2:69".parse().expect("valid address"),
+                asset_root: PathBuf::from("boot-assets"),
+                max_file_size_bytes: 512 * 1024 * 1024,
+            })
+        );
+    }
+
+    #[test]
+    fn parses_tftp_service_with_custom_limit_and_rejects_invalid_arguments() {
+        assert_eq!(
+            parse_args(args(&[
+                "rustdisk-server",
+                "serve-tftp",
+                "127.0.0.1:6969",
+                "boot",
+                "1048576"
+            ])),
+            Ok(Command::ServeTftp {
+                bind_address: "127.0.0.1:6969".parse().expect("valid address"),
+                asset_root: PathBuf::from("boot"),
+                max_file_size_bytes: 1_048_576,
+            })
+        );
+        assert!(parse_args(args(&[
+            "rustdisk-server",
+            "serve-tftp",
+            "0.0.0.0:69",
+            "boot",
+            "0"
+        ]))
+        .is_err());
+        assert!(parse_args(args(&[
+            "rustdisk-server",
+            "serve-tftp",
+            "127.0.0.1:69"
+        ]))
+        .is_err());
     }
 
     #[test]
