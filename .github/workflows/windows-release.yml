@@ -1,0 +1,48 @@
+name: Windows executable
+
+on:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-executable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build RustDisk.exe (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Show Rust toolchain
+        run: rustc --version && cargo --version
+
+      - name: Build release executable
+        run: cargo build --release -p rustdisk-server --locked
+
+      - name: Stage and smoke-test executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/rustdisk-server.exe dist/RustDisk.exe
+          if (-not (Test-Path dist/RustDisk.exe)) {
+            throw "RustDisk.exe was not produced."
+          }
+          & dist/RustDisk.exe --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "RustDisk.exe version smoke test failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustDisk-windows-x64
+          path: dist/RustDisk.exe
+          if-no-files-found: error
+          retention-days: 14
