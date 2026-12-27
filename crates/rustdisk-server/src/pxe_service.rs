@@ -448,7 +448,7 @@ mod tests {
         RequestRateLimiter,
     };
     use std::fs;
-    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -513,7 +513,6 @@ mod tests {
         ];
         let mut machine_identifier = vec![0];
         machine_identifier.extend_from_slice(&machine_guid);
-        let boot_item = [0, 0, 0, 2];
         let vendor_options = [71, 4, 0, 0, 0, 2, 255];
 
         let options = [
@@ -743,19 +742,10 @@ mod tests {
 
         let mut limited = RequestRateLimiter::new();
         for index in 1..=128_u16 {
-            let ip = Ipv4Addr::from(index);
+            let ip = Ipv4Addr::from(u32::from(index));
             assert!(limited.allow(ip));
         }
         assert!(!limited.allow(Ipv4Addr::new(198, 51, 100, 1)));
     }
 
-    #[test]
-    fn local_listener_does_not_bind_dhcp_server_port() {
-        let socket =
-            UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("test UDP socket");
-        assert_ne!(
-            socket.local_addr().expect("local address").port(),
-            DHCP_SERVER_PORT
-        );
-    }
 }
