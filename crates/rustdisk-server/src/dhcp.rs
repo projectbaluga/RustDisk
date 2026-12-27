@@ -160,10 +160,16 @@ impl fmt::Display for DhcpError {
                 formatter.write_str("PXE credentials request is missing suboption 12")
             }
             Self::DuplicatePxeVendorSuboption(code) => {
-                write!(formatter, "PXE vendor suboption {code} appears more than once")
+                write!(
+                    formatter,
+                    "PXE vendor suboption {code} appears more than once"
+                )
             }
             Self::InvalidPxeVendorSuboptionLength(code) => {
-                write!(formatter, "PXE vendor suboption {code} has an invalid length")
+                write!(
+                    formatter,
+                    "PXE vendor suboption {code} has an invalid length"
+                )
             }
         }
     }
@@ -572,9 +578,11 @@ fn parse_pxe_vendor_options(data: &[u8]) -> Result<PxeVendorOptions, DhcpError> 
                         let server_type = u16::from_be_bytes([value[0], value[1]]);
                         let server_count = usize::from(value[2]);
                         let expected_length = 3_usize
-                            .checked_add(server_count.checked_mul(4).ok_or(
-                                DhcpError::InvalidPxeVendorSuboptionLength(code),
-                            )?)
+                            .checked_add(
+                                server_count
+                                    .checked_mul(4)
+                                    .ok_or(DhcpError::InvalidPxeVendorSuboptionLength(code))?,
+                            )
                             .ok_or(DhcpError::InvalidPxeVendorSuboptionLength(code))?;
                         if server_count == 0 || value.len() != expected_length {
                             return Err(DhcpError::InvalidPxeVendorSuboptionLength(code));
@@ -583,12 +591,7 @@ fn parse_pxe_vendor_options(data: &[u8]) -> Result<PxeVendorOptions, DhcpError> 
                             .chunks_exact(4)
                             .map(|octets| PxeBootServer {
                                 server_type,
-                                address: Ipv4Addr::new(
-                                    octets[0],
-                                    octets[1],
-                                    octets[2],
-                                    octets[3],
-                                ),
+                                address: Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]),
                             })
                             .collect();
                         parsed.boot_servers = Some(servers);
@@ -600,12 +603,9 @@ fn parse_pxe_vendor_options(data: &[u8]) -> Result<PxeVendorOptions, DhcpError> 
                             if value.len() - menu_cursor < 3 {
                                 return Err(DhcpError::InvalidPxeVendorSuboptionLength(code));
                             }
-                            let server_type = u16::from_be_bytes([
-                                value[menu_cursor],
-                                value[menu_cursor + 1],
-                            ]);
-                            let description_length =
-                                usize::from(value[menu_cursor + 2]);
+                            let server_type =
+                                u16::from_be_bytes([value[menu_cursor], value[menu_cursor + 1]]);
+                            let description_length = usize::from(value[menu_cursor + 2]);
                             menu_cursor += 3;
                             let description_end = menu_cursor
                                 .checked_add(description_length)
@@ -822,8 +822,7 @@ mod tests {
             .iter()
             .map(|(code, value)| (*code, value.as_slice()))
             .collect::<Vec<_>>();
-        let request = DhcpV4Request::parse(&build_request(&borrowed))
-            .expect("valid PXE option 43");
+        let request = DhcpV4Request::parse(&build_request(&borrowed)).expect("valid PXE option 43");
         let vendor = request
             .pxe_vendor_options()
             .expect("PXE vendor options")
@@ -858,7 +857,10 @@ mod tests {
                 raw_layer: 2
             })
         );
-        assert_eq!(vendor.unknown_suboptions.get(&200), Some(&vec![vec![0xAA, 0xBB]]));
+        assert_eq!(
+            vendor.unknown_suboptions.get(&200),
+            Some(&vec![vec![0xAA, 0xBB]])
+        );
     }
 
     #[test]
@@ -892,8 +894,8 @@ mod tests {
             .iter()
             .map(|(code, value)| (*code, value.as_slice()))
             .collect::<Vec<_>>();
-        let request = DhcpV4Request::parse(&build_request(&borrowed))
-            .expect("valid PXE credentials request");
+        let request =
+            DhcpV4Request::parse(&build_request(&borrowed)).expect("valid PXE credentials request");
         let discovery = request
             .pxe_boot_server_request()
             .expect("PXE boot server request")
@@ -908,8 +910,8 @@ mod tests {
             .iter()
             .map(|(code, value)| (*code, value.as_slice()))
             .collect::<Vec<_>>();
-        let request = DhcpV4Request::parse(&build_request(&borrowed))
-            .expect("outer credentials request is valid");
+        let request =
+            DhcpV4Request::parse(&build_request(&borrowed)).expect("outer credentials request is valid");
         assert_eq!(
             request.pxe_boot_server_request(),
             Err(DhcpError::MissingPxeCredentialTypes)
@@ -924,8 +926,8 @@ mod tests {
             .iter()
             .map(|(code, value)| (*code, value.as_slice()))
             .collect::<Vec<_>>();
-        let request = DhcpV4Request::parse(&build_request(&borrowed))
-            .expect("outer DHCP option is valid");
+        let request =
+            DhcpV4Request::parse(&build_request(&borrowed)).expect("outer DHCP option is valid");
         assert_eq!(
             request.pxe_vendor_options(),
             Err(DhcpError::InvalidPxeVendorOptions)
